@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -12,11 +13,15 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.youneshatti.jarboa.MainViewModel
 import com.youneshatti.jarboa.data.attachment.EncryptedAttachment
@@ -25,6 +30,8 @@ import com.youneshatti.jarboa.domain.model.MessageEncryption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+
+private val imageExtensions = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "avif")
 
 @Composable
 internal fun AttachButton(jid: String, viewModel: MainViewModel, enabled: Boolean) {
@@ -72,7 +79,7 @@ internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canSend:
             if (draft.jid != jid) Text("Attachment to ${draft.jid}", style = MaterialTheme.typography.labelMedium)
             draft.selected?.let { selected ->
                 Text(selected.name, maxLines = 2, style = MaterialTheme.typography.bodyMedium.forChatContent())
-                if (selected.extension in setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "avif")) {
+                if (selected.extension in imageExtensions) {
                     PrivateImage(selected.file, Modifier.fillMaxWidth().heightIn(max = 100.dp))
                 }
                 Text("${(selected.size / 1024).coerceAtLeast(1)} KB", style = MaterialTheme.typography.labelSmall)
@@ -91,42 +98,109 @@ internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canSend:
 }
 
 @Composable
-internal fun AttachmentContent(message: DirectMessage, viewModel: MainViewModel) {
+internal fun ColumnScope.AttachmentContent(message: DirectMessage, viewModel: MainViewModel) {
     val attachment = remember(message.body) { EncryptedAttachment.parse(message.body) }
     val allowed = message.encryption == MessageEncryption.OMEMO_UNVERIFIED ||
         message.encryption == MessageEncryption.OMEMO_VERIFIED
     if (attachment == null || !allowed) {
-        Text(if (!allowed) "Attachment unavailable: a trusted OMEMO message is required." else "Unsupported encrypted attachment.")
+        Text(
+            if (!allowed) "Attachment unavailable: a trusted OMEMO message is required." else "Unsupported encrypted attachment.",
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp),
+        )
         return
     }
     val transfers by viewModel.transfers.collectAsStateWithLifecycle()
     val transfer = transfers[message.id]
     val cached = viewModel.cachedAttachment(message.body)
-    var expanded by remember { mutableStateOf(false) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         uri?.let { viewModel.saveAttachment(message.body, it) }
     }
-    val isImage = attachment.extension in setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "avif")
-    Text(if (isImage) "Photo" else attachment.fileName, style = MaterialTheme.typography.bodyLarge)
-    if (cached != null) {
-        if (isImage) PrivateImage(cached, Modifier.fillMaxWidth().heightIn(max = 240.dp).clickable { expanded = true })
-        Text("${(cached.length() / 1024).coerceAtLeast(1)} KB · Stored in Jarboa", style = MaterialTheme.typography.labelSmall)
-        TextButton(onClick = { save.launch(attachment.fileName) }) { Text("Save a copy") }
-    } else {
-        Text(transfer?.status ?: "Tap to download and verify", style = MaterialTheme.typography.bodySmall)
-        if (transfer?.working == true) {
-            TransferProgress(transfer.percent)
-            TextButton(onClick = { viewModel.cancelDownload(message.id) }) { Text("Cancel download") }
-        }
-        else TextButton(onClick = { viewModel.downloadAttachment(message) }) {
-            Text(if (transfer == null) "Download" else "Retry download")
+    val isImage = attachment.extension in imageExtensions
+    if (cached != null && isImage) {
+        PhotoAttachment(cached, onSave = { save.launch(attachment.fileName) })
+        return
+    }
+
+    Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp)) {
+        Text(if (isImage) "Photo" else attachment.fileName, style = MaterialTheme.typography.bodyLarge)
+        if (cached != null) {
+            Text("${(cached.length() / 1024).coerceAtLeast(1)} KB · Stored in Jarboa", style = MaterialTheme.typography.labelSmall)
+            AttachmentAction("Save a copy") { save.launch(attachment.fileName) }
+        } else {
+            Text(transfer?.status ?: "Tap to download and verify", style = MaterialTheme.typography.bodySmall)
+            if (transfer?.working == true) {
+                TransferProgress(transfer.percent)
+                AttachmentAction("Cancel download") { viewModel.cancelDownload(message.id) }
+            } else {
+                AttachmentAction(if (transfer == null) "Download" else "Retry download") {
+                    viewModel.downloadAttachment(message)
+                }
+            }
         }
     }
-    if (expanded && cached != null) AlertDialog(
-        onDismissRequest = { expanded = false },
-        text = { PrivateImage(cached, Modifier.fillMaxWidth().heightIn(max = 520.dp), 1600) },
-        confirmButton = { TextButton(onClick = { expanded = false }) { Text("Close") } },
+}
+
+@Composable
+internal fun ColumnScope.PhotoAttachment(file: File, onSave: () -> Unit) {
+    val result by rememberPrivateImage(file, maxDimension = 640)
+    val preview = result?.getOrNull()
+    if (preview == null) {
+        Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp)) {
+            Text(
+                if (result == null) "Loading photo…" else "Image preview unavailable",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (result != null) AttachmentAction("Save a copy", onSave)
+        }
+        return
+    }
+
+    var expanded by remember(file.path) { mutableStateOf(false) }
+    // Keep the whole image visible. Bound the frame for unusually wide or tall photos.
+    val ratio = (preview.width.toFloat() / preview.height).coerceIn(0.72f, 2.5f)
+    Image(
+        bitmap = preview,
+        contentDescription = "Decrypted photo",
+        modifier = Modifier
+            .align(Alignment.CenterHorizontally)
+            .sizeIn(maxWidth = 320.dp, maxHeight = 272.dp)
+            .aspectRatio(ratio)
+            .background(Color.Black)
+            .clickable(onClickLabel = "Open photo") { expanded = true },
+        contentScale = ContentScale.Fit,
     )
+
+    if (expanded) {
+        val close = { expanded = false }
+        Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            val fullImage by rememberPrivateImage(file, maxDimension = 1600)
+            Surface(modifier = Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
+                Column {
+                    Image(
+                        bitmap = fullImage?.getOrNull() ?: preview,
+                        contentDescription = "Decrypted photo",
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentScale = ContentScale.Fit,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        AttachmentAction("Close", close)
+                        AttachmentAction("Save a copy", onSave)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentAction(label: String, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        colors = ButtonDefaults.textButtonColors(contentColor = LocalContentColor.current),
+    ) { Text(label) }
 }
 
 @Composable
@@ -140,19 +214,31 @@ private fun TransferProgress(percent: Int?) {
 
 @Composable
 private fun PrivateImage(file: File, modifier: Modifier, maxDimension: Int = 640) {
-    val image by produceState<ImageBitmap?>(initialValue = null, file.path, maxDimension) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
-                    val size = info.size
-                    require(size.width.toLong() * size.height <= 64_000_000)
-                    val scale = minOf(1.0, maxDimension.toDouble() / maxOf(size.width, size.height))
-                    decoder.setTargetSize((size.width * scale).toInt().coerceAtLeast(1), (size.height * scale).toInt().coerceAtLeast(1))
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                }.asImageBitmap()
-            }.getOrNull()
+    val result by rememberPrivateImage(file, maxDimension)
+    result?.let { decoded ->
+        val bitmap = decoded.getOrNull()
+        if (bitmap != null) {
+            Image(bitmap, contentDescription = "Decrypted photo", modifier = modifier, contentScale = ContentScale.Fit)
+        } else {
+            Text("Image preview unavailable", style = MaterialTheme.typography.bodySmall)
         }
     }
-    image?.let { Image(it, contentDescription = "Decrypted photo", modifier = modifier, contentScale = ContentScale.Fit) }
-        ?: Text("Image preview unavailable", style = MaterialTheme.typography.bodySmall)
 }
+
+@Composable
+private fun rememberPrivateImage(file: File, maxDimension: Int): State<Result<ImageBitmap>?> =
+    key(file.path, maxDimension) {
+        produceState<Result<ImageBitmap>?>(initialValue = null) {
+            value = withContext(Dispatchers.IO) {
+                runCatching {
+                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                        val size = info.size
+                        require(size.width.toLong() * size.height <= 64_000_000)
+                        val scale = minOf(1.0, maxDimension.toDouble() / maxOf(size.width, size.height))
+                        decoder.setTargetSize((size.width * scale).toInt().coerceAtLeast(1), (size.height * scale).toInt().coerceAtLeast(1))
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    }.asImageBitmap()
+                }
+            }
+        }
+    }

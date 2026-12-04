@@ -1,6 +1,17 @@
 package com.youneshatti.jarboa
 
 import android.content.Intent
+import android.graphics.Bitmap
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.createFontFamilyResolver
@@ -8,18 +19,65 @@ import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.size
 import androidx.compose.ui.unit.sp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.youneshatti.jarboa.notifications.JarboaNotifier
+import com.youneshatti.jarboa.ui.PhotoAttachment
 import com.youneshatti.jarboa.ui.forChatContent
+import com.youneshatti.jarboa.ui.theme.JarboaTheme
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class ChatPresentationTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @get:Rule val compose = createComposeRule()
+
+    @Test
+    fun portraitPhotoUsesCompactPreviewAndOpensViewerWithSaveAction() {
+        val file = File.createTempFile("portrait-fixture-", ".png", context.cacheDir)
+        try {
+            val fixture = Bitmap.createBitmap(300, 400, Bitmap.Config.ARGB_8888)
+            try {
+                fixture.eraseColor(android.graphics.Color.GRAY)
+                file.outputStream().use { check(fixture.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally {
+                fixture.recycle()
+            }
+
+            var requestedSave = false
+            compose.setContent {
+                JarboaTheme {
+                    Column(Modifier.width(300.dp)) {
+                        PhotoAttachment(file, onSave = { requestedSave = true })
+                    }
+                }
+            }
+            compose.waitUntil(timeoutMillis = 5_000) {
+                compose.onAllNodesWithContentDescription("Decrypted photo").fetchSemanticsNodes().isNotEmpty()
+            }
+            val preview = compose.onNodeWithContentDescription("Decrypted photo")
+            val previewSize = preview.getUnclippedBoundsInRoot().size
+            assertTrue(previewSize.width < 300.dp)
+            assertEquals(0.75f, previewSize.width.value / previewSize.height.value, 0.01f)
+            compose.onNodeWithText("Save a copy").assertDoesNotExist()
+
+            preview.performClick()
+            compose.onNodeWithText("Save a copy").assertIsDisplayed().performClick()
+            compose.runOnIdle { assertTrue(requestedSave) }
+            compose.onNodeWithText("Close").performClick()
+            compose.onNodeWithText("Save a copy").assertDoesNotExist()
+        } finally {
+            file.delete()
+        }
+    }
 
     @Test
     fun notificationTargetsAreDistinctAndReusableForEachChat() {
