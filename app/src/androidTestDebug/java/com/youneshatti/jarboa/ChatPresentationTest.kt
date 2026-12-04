@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.size
 import androidx.compose.ui.unit.sp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -63,9 +64,9 @@ class ChatPresentationTest {
                 compose.onAllNodesWithContentDescription("Decrypted photo").fetchSemanticsNodes().isNotEmpty()
             }
             val preview = compose.onNodeWithContentDescription("Decrypted photo")
-            val bounds = preview.getUnclippedBoundsInRoot()
-            assertTrue(bounds.width < 300.dp)
-            assertEquals(0.75f, bounds.width.value / bounds.height.value, 0.01f)
+            val previewSize = preview.getUnclippedBoundsInRoot().size
+            assertTrue(previewSize.width < 300.dp)
+            assertEquals(0.75f, previewSize.width.value / previewSize.height.value, 0.01f)
             compose.onNodeWithText("Save a copy").assertDoesNotExist()
 
             preview.performClick()
