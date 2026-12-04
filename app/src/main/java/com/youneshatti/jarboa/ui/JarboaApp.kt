@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -710,27 +711,37 @@ private fun MessageBubble(
     onRetry: (DirectMessage) -> Unit,
     viewModel: MainViewModel,
 ) {
+    val isAttachment = message.body.startsWith("aesgcm:", ignoreCase = true)
+    val bubbleWidth = Modifier.fillMaxWidth(0.82f)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (message.outgoing) Arrangement.End else Arrangement.Start,
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(0.82f),
+            modifier = if (isAttachment) {
+                bubbleWidth.wrapContentWidth(if (message.outgoing) Alignment.End else Alignment.Start)
+            } else bubbleWidth,
             shape = RoundedCornerShape(16.dp),
             color = if (message.outgoing) Color.White else MaterialTheme.colorScheme.surfaceVariant,
             contentColor = if (message.outgoing) Color.Black else Color.White,
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                if (message.body.startsWith("aesgcm:", ignoreCase = true)) {
+            Column(modifier = if (isAttachment) Modifier else Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                if (isAttachment) {
                     AttachmentContent(message, viewModel)
                 } else {
-                Text(
-                    message.body,
-                    modifier = Modifier.fillMaxWidth(),
-                    style = MaterialTheme.typography.bodyLarge.forChatContent(),
-                )
+                    Text(
+                        message.body,
+                        modifier = Modifier.fillMaxWidth(),
+                        style = MaterialTheme.typography.bodyLarge.forChatContent(),
+                    )
                 }
-                Row(modifier = Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                val statusPadding = if (isAttachment) {
+                    Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 8.dp)
+                } else Modifier
+                Row(
+                    modifier = Modifier.align(Alignment.End).then(statusPadding),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(message.encryption.label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.width(7.dp))
                     Text(formatMessageTime(message.timestamp), style = MaterialTheme.typography.labelSmall)
