@@ -70,9 +70,9 @@ internal class XmppUploadClient(
             diagnose(connection, ConnectionDiagnosticEvent.UPLOAD_FAILED, error)
             throw when (error) {
                 is AttachmentTransferFailure -> error
-                is java.util.concurrent.TimeoutException -> AttachmentTransferFailure("$step timed out.")
-                is SmackException.NoResponseException -> AttachmentTransferFailure("$step: the server did not respond.")
-                is SmackException.NotConnectedException -> AttachmentTransferFailure("$step: the XMPP connection was interrupted.")
+                is java.util.concurrent.TimeoutException -> AttachmentTransferFailure("$step timed out.", retryable = true)
+                is SmackException.NoResponseException -> AttachmentTransferFailure("$step: the server did not respond.", retryable = true)
+                is SmackException.NotConnectedException -> AttachmentTransferFailure("$step: the XMPP connection was interrupted.", retryable = true)
                 // Enum only: never include the server's free text, URLs or stanza contents.
                 is XMPPException.XMPPErrorException -> AttachmentTransferFailure("$step: server returned ${error.stanzaError.condition}.")
                 is IllegalArgumentException -> AttachmentTransferFailure("$step: the service rejected the file size or returned invalid upload information.")

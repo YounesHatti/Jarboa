@@ -3,6 +3,8 @@ package com.youneshatti.jarboa
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.youneshatti.jarboa.data.attachment.EncryptedAttachment
+import com.youneshatti.jarboa.data.attachment.SelectedAttachment
 import com.youneshatti.jarboa.data.local.JarboaDatabase
 import com.youneshatti.jarboa.data.security.OmemoTrustStore
 import com.youneshatti.jarboa.data.xmpp.SmackXmppClient
@@ -57,15 +59,29 @@ class OmemoRuntimeTest {
             val cancelled = container.queueTextMessage(recipient.jid, "Queue fixture cancelled")
             val last = container.queueTextMessage(recipient.jid, "Queue fixture last")
             container.messageRepository.cancelQueuedMessage(cancelled)
+            val store = container.attachmentStore
+            val discarded = store.createVoiceNoteFile().also { it.writeTestAudio() }
+            val cancelledVoice = container.queueVoiceNote(recipient.jid, SelectedAttachment(discarded, "Voice note", "m4a"))
+            val discardedName = requireNotNull(cancelledVoice.voiceNoteFileName)
+            assertNotNull(store.queuedVoiceNote(discardedName))
+            container.cancelQueuedMessage(cancelledVoice)
+            assertNull(store.queuedVoiceNote(discardedName))
+
+            val recording = store.createVoiceNoteFile().also { it.writeTestAudio() }
+            val queuedVoice = container.queueVoiceNote(recipient.jid, SelectedAttachment(recording, "Voice note", "m4a"))
+            // Model a confirmed upload saved before the XMPP session came back.
+            val upload = EncryptedAttachment.create("https://upload.jarboa.test/queued.m4a").body
+            assertTrue(container.messageRepository.recordVoiceNoteUpload(queuedVoice.id, upload))
+            val uploadedVoice = queuedVoice.copy(body = upload)
             val chat = container.messageRepository.messages(recipient.jid)
-            assertEquals(listOf(first, last), chat.first())
+            assertEquals(listOf(first, last, uploadedVoice), chat.first())
             assertEquals(MessageStatus.QUEUED, first.status)
 
             peer.connect(recipient, "ci-queue-peer-password".toCharArray())
             awaitReady(peer)
             assertNull(withTimeoutOrNull(500) { received.receive() })
             assertTrue(container.connectSavedAccount())
-            for (expected in listOf(first, last)) {
+            for (expected in listOf(first, last, uploadedVoice)) {
                 val actual = withTimeout(30_000) { received.receive() }
                 assertEquals(expected.id, actual.originId)
                 assertEquals(expected.body, actual.body)
@@ -73,7 +89,8 @@ class OmemoRuntimeTest {
             }
             withTimeout(30_000) {
                 chat.first { rows ->
-                    rows.size == 2 && rows.all { it.status == MessageStatus.SENT || it.status == MessageStatus.DELIVERED }
+                    rows.size == 3 && rows.all { it.status == MessageStatus.SENT || it.status == MessageStatus.DELIVERED } &&
+                        rows.none { it.voiceNoteFileName != null }
                 }
             }
 

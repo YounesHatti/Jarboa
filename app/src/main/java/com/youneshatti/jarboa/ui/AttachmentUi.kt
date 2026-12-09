@@ -71,7 +71,7 @@ internal fun AttachButton(jid: String, viewModel: MainViewModel, enabled: Boolea
 }
 
 @Composable
-internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canSend: Boolean) {
+internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canSend: Boolean, canQueueVoiceNote: Boolean) {
     val current by viewModel.attachmentDraft.collectAsStateWithLifecycle()
     val draft = current ?: return
     val isAudio = draft.selected?.let { isAudioAttachmentExtension(it.extension) } == true
@@ -98,12 +98,20 @@ internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canSend:
             draft.status?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
             if (draft.working) TransferProgress(draft.percent)
             Row {
-                TextButton(onClick = viewModel::discardAttachment) {
-                    Text(if (draft.working) "Cancel transfer" else if (isAudio) "Discard" else "Remove")
+                TextButton(
+                    onClick = viewModel::discardAttachment,
+                    enabled = !draft.recordedVoiceNote || !draft.working,
+                ) {
+                    Text(when {
+                        draft.recordedVoiceNote -> "Discard"
+                        draft.working -> "Cancel transfer"
+                        isAudio -> "Discard"
+                        else -> "Remove"
+                    })
                 }
                 if (!draft.working && draft.selected != null) TextButton(
                     onClick = viewModel::sendAttachment,
-                    enabled = canSend && draft.jid == jid,
+                    enabled = (if (draft.recordedVoiceNote) canQueueVoiceNote else canSend) && draft.jid == jid,
                 ) {
                     Text(when {
                         draft.needsRetry -> "Retry"
@@ -122,6 +130,21 @@ internal fun ColumnScope.AttachmentContent(
     viewModel: MainViewModel,
     onPhotoLongPress: (() -> Unit)? = null,
 ) {
+    val queuedVoiceNote = viewModel.queuedVoiceNote(message)
+    if (queuedVoiceNote != null) {
+        Box(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp)) {
+            VoiceNotePlayback(
+                queuedVoiceNote,
+                viewModel.voicePlayback,
+                onToggle = { viewModel.toggleVoicePlayback(message.conversationJid, queuedVoiceNote) },
+            )
+        }
+        return
+    }
+    if (message.voiceNoteFileName != null && message.body.isEmpty()) {
+        Text("Voice note unavailable", modifier = Modifier.padding(14.dp))
+        return
+    }
     val attachment = remember(message.body) { EncryptedAttachment.parse(message.body) }
     val allowed = message.encryption == MessageEncryption.OMEMO_UNVERIFIED ||
         message.encryption == MessageEncryption.OMEMO_VERIFIED

@@ -1,6 +1,7 @@
 package com.youneshatti.jarboa.data.message
 
 import androidx.room.withTransaction
+import com.youneshatti.jarboa.data.attachment.EncryptedAttachment
 import com.youneshatti.jarboa.data.attachment.attachmentPreview
 import com.youneshatti.jarboa.data.local.ConversationEntity
 import com.youneshatti.jarboa.data.local.JarboaDatabase
@@ -33,7 +34,9 @@ class MessageRepository(private val database: JarboaDatabase) {
         body: String,
         reply: MessageReply? = null,
         queued: Boolean = false,
+        voiceNoteFileName: String? = null,
     ): DirectMessage {
+        require(voiceNoteFileName == null || (queued && body.isEmpty()))
         val timestamp = System.currentTimeMillis()
         val message = MessageEntity(
             id = UUID.randomUUID().toString(),
@@ -46,6 +49,7 @@ class MessageRepository(private val database: JarboaDatabase) {
             status = if (queued) MessageStatus.QUEUED else MessageStatus.PENDING,
             encryption = MessageEncryption.OMEMO_UNVERIFIED,
             reply = reply,
+            voiceNoteFileName = voiceNoteFileName,
         )
         val messageWithStanzaId = message.copy(stanzaId = message.id)
         database.withTransaction {
@@ -54,7 +58,7 @@ class MessageRepository(private val database: JarboaDatabase) {
                 ConversationEntity(
                     jid = recipientJid,
                     displayName = existing?.displayName ?: recipientJid.substringBefore('@'),
-                    latestPreview = attachmentPreview(body),
+                    latestPreview = message.preview(),
                     latestTimestamp = timestamp,
                     unreadCount = existing?.unreadCount ?: 0,
                 ),
@@ -129,21 +133,37 @@ class MessageRepository(private val database: JarboaDatabase) {
 
     suspend fun markQueuedFailed(id: String) = database.messageDao().markQueuedFailed(id)
 
-    suspend fun cancelQueuedMessage(message: DirectMessage) = database.withTransaction {
+    fun observeNextVoiceNoteToUpload(senderJid: String): Flow<DirectMessage?> =
+        database.messageDao().observeNextVoiceNoteToUpload(senderJid).map { it?.toDomain() }
+
+    suspend fun queuedVoiceNoteFiles(): Set<String> = database.messageDao().queuedVoiceNoteFiles().toSet()
+
+    suspend fun recordVoiceNoteUpload(id: String, body: String): Boolean {
+        require(EncryptedAttachment.parse(body) != null)
+        return database.messageDao().recordVoiceNoteUpload(id, body) == 1
+    }
+
+    suspend fun markVoiceNoteUploadFailed(id: String) = database.messageDao().markVoiceNoteUploadFailed(id)
+
+    suspend fun requeueVoiceNoteUpload(id: String) = database.messageDao().requeueVoiceNoteUpload(id)
+
+    suspend fun cancelQueuedMessage(message: DirectMessage): DirectMessage? = database.withTransaction {
         val messages = database.messageDao()
-        if (messages.cancelQueuedMessage(message.id) != 1) return@withTransaction
+        val cancelled = messages.findByStanzaId(message.id) ?: return@withTransaction null
+        if (messages.cancelQueuedMessage(message.id) != 1) return@withTransaction null
         val conversations = database.conversationDao()
-        val jid = message.conversationJid
-        val conversation = conversations.find(jid) ?: return@withTransaction
+        val jid = cancelled.conversationJid
+        val conversation = conversations.find(jid) ?: return@withTransaction cancelled.toDomain()
         val latest = messages.latestInConversation(jid)
         if (latest == null) {
             conversations.delete(jid)
         } else {
             conversations.upsert(conversation.copy(
-                latestPreview = attachmentPreview(latest.body),
+                latestPreview = latest.preview(),
                 latestTimestamp = latest.timestamp,
             ))
         }
+        cancelled.toDomain()
     }
 
     suspend fun markDelivered(stanzaId: String) {
@@ -154,6 +174,8 @@ class MessageRepository(private val database: JarboaDatabase) {
         database.conversationDao().markRead(jid)
     }
 }
+
+private fun MessageEntity.preview() = if (voiceNoteFileName != null) "Voice note" else attachmentPreview(body)
 
 private fun ConversationEntity.toDomain() = Conversation(
     jid = jid,
@@ -177,4 +199,5 @@ private fun MessageEntity.toDomain() = DirectMessage(
     stanzaId = stanzaId,
     originId = originId,
     reply = reply,
+    voiceNoteFileName = voiceNoteFileName,
 )

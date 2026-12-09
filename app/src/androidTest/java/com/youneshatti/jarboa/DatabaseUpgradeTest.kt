@@ -108,13 +108,14 @@ class DatabaseUpgradeTest {
             old.version = 1
         }
         val upgraded = Room.databaseBuilder(context, JarboaDatabase::class.java, name)
-            .addMigrations(JarboaDatabase.MIGRATION_1_2, JarboaDatabase.MIGRATION_2_3).build()
+            .addMigrations(JarboaDatabase.MIGRATION_1_2, JarboaDatabase.MIGRATION_2_3, JarboaDatabase.MIGRATION_3_4).build()
         try {
             val message = upgraded.messageDao().findByStanzaId("old-stanza")
             assertNotNull(message)
             assertEquals("Existing message", message!!.body)
             assertEquals(MessageEncryption.LEGACY_PLAINTEXT, message.encryption)
             assertNull(message.reply)
+            assertNull(message.voiceNoteFileName)
             assertEquals("Bob", upgraded.conversationDao().find("bob@jarboa.test")!!.displayName)
             val reply = MessageReply("old-stanza", "alice@jarboa.test", "Existing message")
             upgraded.messageDao().upsert(

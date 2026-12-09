@@ -93,7 +93,10 @@ class AttachmentHttp internal constructor(
         }
         execute(request.put(body).build()) { response ->
             if (response.code !in listOf(200, 201, 204)) {
-                throw AttachmentTransferFailure("The upload server returned HTTP ${response.code}.")
+                throw AttachmentTransferFailure(
+                    "The upload server returned HTTP ${response.code}.",
+                    retryable = response.code in listOf(408, 500, 502, 503, 504),
+                )
             }
         }
     }

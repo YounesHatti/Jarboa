@@ -38,4 +38,5 @@ data class MessageEntity(
     val senderFingerprint: String? = null,
     val originId: String? = null,
     @Embedded(prefix = "reply_") val reply: MessageReply? = null,
+    val voiceNoteFileName: String? = null,
 )

@@ -2,6 +2,9 @@ package com.youneshatti.jarboa
 
 import android.app.Application
 import androidx.room.Room
+import com.youneshatti.jarboa.data.attachment.AttachmentStore
+import com.youneshatti.jarboa.data.attachment.SelectedAttachment
+import com.youneshatti.jarboa.data.attachment.uploadQueuedVoiceNote
 import com.youneshatti.jarboa.data.local.JarboaDatabase
 import com.youneshatti.jarboa.data.message.MessageRepository
 import com.youneshatti.jarboa.data.message.replyQuote
@@ -14,6 +17,7 @@ import com.youneshatti.jarboa.data.xmpp.SmackXmppClient
 import com.youneshatti.jarboa.data.xmpp.XmppEvent
 import com.youneshatti.jarboa.domain.model.AccountConfig
 import com.youneshatti.jarboa.domain.model.DirectMessage
+import com.youneshatti.jarboa.domain.model.MessageEncryption
 import com.youneshatti.jarboa.domain.model.MessageReply
 import com.youneshatti.jarboa.domain.model.OmemoSessionStatus
 import com.youneshatti.jarboa.domain.model.XmppConnectionState
@@ -28,7 +32,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -55,6 +61,7 @@ class AppContainer(application: Application) {
     private val savedAccountConnectMutex = Mutex()
     private val incomingMessageMutex = Mutex()
     private val queuedDispatchMutex = Mutex()
+    private val voiceUploadMutex = Mutex()
     @Volatile private var visibleConversation: String? = null
     private val omemoDirectory = File(application.noBackupFilesDir, "omemo")
     private val omemoTrustStore = OmemoTrustStore(application)
@@ -63,15 +70,16 @@ class AppContainer(application: Application) {
         application,
         JarboaDatabase::class.java,
         "jarboa.db",
-    ).addMigrations(JarboaDatabase.MIGRATION_1_2, JarboaDatabase.MIGRATION_2_3).build()
+    ).addMigrations(JarboaDatabase.MIGRATION_1_2, JarboaDatabase.MIGRATION_2_3, JarboaDatabase.MIGRATION_3_4).build()
 
     val accountStore = SecureAccountStore(application)
     val settingsStore = SettingsStore(application)
     val messageRepository = MessageRepository(database)
+    val attachmentStore = AttachmentStore(application)
     private val recoverInterruptedSends = applicationScope.async {
         messageRepository.markInterruptedSendsFailed()
+        attachmentStore.pruneQueuedVoiceNotes(messageRepository.queuedVoiceNoteFiles())
     }
-    val attachmentStore = com.youneshatti.jarboa.data.attachment.AttachmentStore(application)
     val xmppClient = SmackXmppClient(omemoTrustStore, omemoDirectory)
     private val notifier = JarboaNotifier(application, settingsStore)
 
@@ -100,6 +108,42 @@ class AppContainer(application: Application) {
                         }
                     }
                     is XmppEvent.DeliveryReceipt -> messageRepository.markDelivered(event.stanzaId)
+                }
+            }
+        }
+        applicationScope.launch {
+            combine(xmppClient.connectionState, xmppClient.omemoState) { connection, omemo ->
+                if (connection is XmppConnectionState.Connected && omemo.status == OmemoSessionStatus.READY) {
+                    readyQueueAccount()
+                } else null
+            }.distinctUntilChanged().collectLatest { jid ->
+                if (jid == null) return@collectLatest
+                try {
+                    recoverInterruptedSends.await()
+                    messageRepository.observeNextVoiceNoteToUpload(jid).distinctUntilChanged().collectLatest voiceNote@{ message ->
+                        if (message == null) return@voiceNote
+                        voiceUploadMutex.withLock {
+                            if (readyQueueAccount() != jid) return@withLock
+                            try {
+                                uploadQueuedVoiceNote(
+                                    message, messageRepository, attachmentStore,
+                                    canSend = {
+                                        if (readyQueueAccount() != jid) throw CancellationException("XMPP session changed")
+                                        xmppClient.loadContactSecurity(message.conversationJid).canSend
+                                    },
+                                    requestSlot = xmppClient::requestUploadSlot,
+                                )
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                if (readyQueueAccount() == jid) messageRepository.markVoiceNoteUploadFailed(message.id)
+                            }
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // A storage error leaves queued recordings intact for the next connection.
                 }
             }
         }
@@ -183,6 +227,43 @@ class AppContainer(application: Application) {
         onStored: () -> Unit = {},
     ): DirectMessage = storeOutgoingMessage(recipientJid, body, replyTo, queued = true, onStored = onStored)
 
+    internal suspend fun queueVoiceNote(
+        recipientJid: String,
+        selected: SelectedAttachment,
+        onStored: () -> Unit = {},
+    ): DirectMessage {
+        recoverInterruptedSends.await()
+        val senderJid = outgoingAccountJid()
+        currentCoroutineContext().ensureActive()
+        return withContext(NonCancellable) {
+            val fileName = attachmentStore.storeQueuedVoiceNote(selected)
+            val message = try {
+                messageRepository.prepareOutgoing(
+                    recipientJid, senderJid, body = "", queued = true, voiceNoteFileName = fileName,
+                )
+            } catch (failure: Throwable) {
+                withContext(Dispatchers.IO) { attachmentStore.queuedVoiceNote(fileName)?.delete() }
+                throw failure
+            }
+            onStored()
+            withContext(Dispatchers.IO) { selected.file.delete() }
+            message
+        }
+    }
+
+    internal suspend fun cancelQueuedMessage(message: DirectMessage): Unit = withContext(NonCancellable) {
+        val cancelled = messageRepository.cancelQueuedMessage(message) ?: return@withContext
+        val fileName = cancelled.voiceNoteFileName ?: return@withContext
+        withContext(Dispatchers.IO) {
+            attachmentStore.queuedVoiceNote(fileName)?.delete()
+            if (cancelled.body.isNotEmpty()) attachmentStore.cached(cancelled.body)?.delete()
+        }
+    }
+
+    private fun outgoingAccountJid(): String =
+        (xmppClient.connectionState.value as? XmppConnectionState.Connected)?.boundJid
+            ?: accountStore.loadConfig()?.jid ?: error("No signed-in account.")
+
     private suspend fun storeOutgoingMessage(
         recipientJid: String,
         body: String,
@@ -191,10 +272,7 @@ class AppContainer(application: Application) {
         onStored: () -> Unit,
     ): DirectMessage {
         recoverInterruptedSends.await()
-        val senderJid = when (val current = xmppClient.connectionState.value) {
-            is XmppConnectionState.Connected -> current.boundJid
-            else -> accountStore.loadConfig()?.jid ?: error("No signed-in account.")
-        }
+        val senderJid = outgoingAccountJid()
         val reply = replyTo?.let { target ->
             require(target.conversationJid == recipientJid && target.canReplyTo) {
                 "The original message is unavailable in this chat."
@@ -212,6 +290,10 @@ class AppContainer(application: Application) {
     suspend fun retryMessage(message: DirectMessage) {
         require(message.outgoing) { "Only outgoing messages can be retried." }
         recoverInterruptedSends.await()
+        if (message.voiceNoteFileName != null && message.body.isEmpty()) {
+            messageRepository.requeueVoiceNoteUpload(message.id)
+            return
+        }
         // Claim the existing row before sending so repeated taps cannot start two attempts.
         currentCoroutineContext().ensureActive()
         val claimed = withContext(NonCancellable) { messageRepository.markPendingForRetry(message.id) }
@@ -221,10 +303,19 @@ class AppContainer(application: Application) {
     private suspend fun sendStoredMessage(message: DirectMessage) {
         try {
             val result = xmppClient.sendDirectMessage(message.conversationJid, message.body, message.id, message.reply)
-            withContext(NonCancellable) { messageRepository.markSent(message.id, result.encryption) }
+            markStoredMessageSent(message, result.encryption)
         } catch (error: Throwable) {
             withContext(NonCancellable) { messageRepository.markFailed(message.id) }
             throw error
+        }
+    }
+
+    private suspend fun markStoredMessageSent(message: DirectMessage, encryption: MessageEncryption) {
+        withContext(NonCancellable) {
+            messageRepository.markSent(message.id, encryption)
+            message.voiceNoteFileName?.let { fileName ->
+                withContext(Dispatchers.IO) { attachmentStore.queuedVoiceNote(fileName)?.delete() }
+            }
         }
     }
 
@@ -246,7 +337,7 @@ class AppContainer(application: Application) {
                 }
                 claimed
             } ?: return readyQueueAccount() == jid
-            withContext(NonCancellable) { messageRepository.markSent(message.id, result.encryption) }
+            markStoredMessageSent(message, result.encryption)
         } catch (cancelled: CancellationException) {
             if (claimed) withContext(NonCancellable) { messageRepository.markFailed(message.id) }
             throw cancelled
@@ -276,10 +367,12 @@ class AppContainer(application: Application) {
         withContext(Dispatchers.IO) {
             val account = accountStore.loadConfig()
             xmppClient.disconnect()
-            account?.let { OmemoBootstrap.purgeLocalDevices(JidCreate.entityBareFrom(it.jid)) }
-            accountStore.clear()
-            database.clearAllTables()
-            attachmentStore.clear()
+            voiceUploadMutex.withLock {
+                account?.let { OmemoBootstrap.purgeLocalDevices(JidCreate.entityBareFrom(it.jid)) }
+                accountStore.clear()
+                database.clearAllTables()
+                attachmentStore.clear()
+            }
             omemoTrustStore.clear()
             check(omemoDirectory.deleteRecursively() || !omemoDirectory.exists()) {
                 "Jarboa could not erase its local OMEMO keys."
