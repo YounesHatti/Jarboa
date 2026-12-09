@@ -74,7 +74,7 @@ internal fun AttachButton(jid: String, viewModel: MainViewModel, enabled: Boolea
 }
 
 @Composable
-internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canSend: Boolean, canQueue: Boolean) {
+internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canQueue: Boolean) {
     val current by viewModel.attachmentDraft.collectAsStateWithLifecycle()
     val draft = current ?: return
     val isAudio = draft.selected?.let { isAudioAttachmentExtension(it.extension) } == true
@@ -99,21 +99,21 @@ internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canSend:
                 }
             }
             draft.status?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
-            if (draft.working) TransferProgress(draft.percent)
+            if (draft.working) TransferProgress(null)
             Row {
                 TextButton(
                     onClick = viewModel::discardAttachment,
-                    enabled = !draft.queueOnSend || !draft.working,
+                    enabled = !draft.working || draft.selected == null,
                 ) {
                     Text(when {
-                        draft.working && !draft.queueOnSend -> "Cancel transfer"
+                        draft.working && draft.selected == null -> "Cancel preparation"
                         isAudio -> "Discard"
                         else -> "Remove"
                     })
                 }
                 if (!draft.working && draft.selected != null) TextButton(
                     onClick = viewModel::sendAttachment,
-                    enabled = (if (draft.queueOnSend) canQueue else canSend) && draft.jid == jid,
+                    enabled = canQueue && draft.jid == jid,
                 ) {
                     Text(when {
                         draft.needsRetry -> "Retry"
@@ -134,15 +134,20 @@ internal fun ColumnScope.AttachmentContent(
 ) {
     val queuedAttachment = viewModel.queuedAttachment(message)
     if (queuedAttachment != null) {
-        if (isImageAttachmentExtension(queuedAttachment.extension)) {
-            PhotoAttachment(queuedAttachment, contentDescription = "Queued photo")
-        } else {
-            Box(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp)) {
-                VoiceNotePlayback(
-                    queuedAttachment,
-                    viewModel.voicePlayback,
-                    onToggle = { viewModel.toggleVoicePlayback(message.conversationJid, queuedAttachment) },
-                )
+        when {
+            isImageAttachmentExtension(queuedAttachment.extension) ->
+                PhotoAttachment(queuedAttachment, contentDescription = "Queued photo")
+            isAudioAttachmentExtension(queuedAttachment.extension) ->
+                Box(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp)) {
+                    VoiceNotePlayback(
+                        queuedAttachment,
+                        viewModel.voicePlayback,
+                        onToggle = { viewModel.toggleVoicePlayback(message.conversationJid, queuedAttachment) },
+                    )
+                }
+            else -> Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp)) {
+                Text("attachment.${queuedAttachment.extension}", style = MaterialTheme.typography.bodyLarge)
+                Text("${(queuedAttachment.length() / 1024).coerceAtLeast(1)} KB", style = MaterialTheme.typography.labelSmall)
             }
         }
         if (message.status == MessageStatus.QUEUED) {

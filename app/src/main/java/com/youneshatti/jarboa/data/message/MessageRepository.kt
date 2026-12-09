@@ -3,6 +3,8 @@ package com.youneshatti.jarboa.data.message
 import androidx.room.withTransaction
 import com.youneshatti.jarboa.data.attachment.EncryptedAttachment
 import com.youneshatti.jarboa.data.attachment.attachmentPreview
+import com.youneshatti.jarboa.data.attachment.isAudioAttachmentExtension
+import com.youneshatti.jarboa.data.attachment.isImageAttachmentExtension
 import com.youneshatti.jarboa.data.local.ConversationEntity
 import com.youneshatti.jarboa.data.local.JarboaDatabase
 import com.youneshatti.jarboa.data.local.MessageEntity
@@ -175,11 +177,14 @@ class MessageRepository(private val database: JarboaDatabase) {
     }
 }
 
-private fun MessageEntity.preview() = when (queuedAttachmentFileName?.substringAfterLast('.')) {
-    "m4a" -> "Voice note"
-    "jpg" -> "Photo"
-    else -> attachmentPreview(body)
-}
+private fun MessageEntity.preview(): String =
+    queuedAttachmentFileName?.substringAfterLast('.')?.let { extension ->
+        when {
+            isImageAttachmentExtension(extension) -> "Photo"
+            isAudioAttachmentExtension(extension) -> "Voice note"
+            else -> "attachment.$extension"
+        }
+    } ?: attachmentPreview(body)
 
 private fun ConversationEntity.toDomain() = Conversation(
     jid = jid,

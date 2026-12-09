@@ -2,6 +2,7 @@ package com.youneshatti.jarboa
 
 import android.content.ContextWrapper
 import android.graphics.Bitmap
+import android.graphics.pdf.PdfDocument
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -46,6 +47,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
+import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -184,6 +186,51 @@ class OmemoRuntimeTest {
             val decrypted = ByteArrayOutputStream()
             cryptAttachment(ciphertext.inputStream(), decrypted, attachment, encrypt = false)
             assertArrayEquals(expectedPhoto, decrypted.toByteArray())
+
+            container.xmppClient.disconnect()
+            val emptyFile = File(storage.noBackupFilesDir, "attachments/staged/empty.txt")
+            emptyFile.writeBytes(ByteArray(0))
+            val empty = container.queueAttachment(recipient.jid, SelectedAttachment(emptyFile, "empty.txt", "txt"))
+            val emptyQueuedFile = requireNotNull(store.queuedAttachment(requireNotNull(empty.queuedAttachmentFileName)))
+            assertEquals(0L, emptyQueuedFile.length())
+            container.messageRepository.markAttachmentUploadFailed(empty.id)
+            val failed = chat.first().single { it.id == empty.id }
+            assertTrue(failed.canCancelSend)
+            container.cancelQueuedMessage(failed)
+            assertFalse(emptyQueuedFile.exists())
+
+            val pdfFile = File(storage.noBackupFilesDir, "attachments/staged/private-fixture.pdf")
+            val document = PdfDocument()
+            try {
+                val page = document.startPage(PdfDocument.PageInfo.Builder(120, 180, 1).create())
+                document.finishPage(page)
+                pdfFile.outputStream().use(document::writeTo)
+            } finally { document.close() }
+            val expectedPdf = pdfFile.readBytes()
+            val pdf = container.queueAttachment(recipient.jid, SelectedAttachment(pdfFile, "private-fixture.pdf", "pdf"))
+            assertEquals(MessageStatus.QUEUED, pdf.status)
+            assertEquals(2, fileServer.requestCount)
+
+            fileServer.enqueue(MockResponse().setResponseCode(201))
+            assertTrue(container.connectSavedAccount())
+            val deliveredPdf = withTimeout(30_000) { received.receive() }
+            assertEquals(pdf.id, deliveredPdf.originId)
+            assertEquals(MessageEncryption.OMEMO_UNVERIFIED, deliveredPdf.encryption)
+            assertEquals("attachment.pdf", EncryptedAttachment.parse(deliveredPdf.body)?.fileName)
+            val pdfPut = requireNotNull(withContext(Dispatchers.IO) { fileServer.takeRequest(10, TimeUnit.SECONDS) })
+            assertEquals("PUT", pdfPut.method)
+            assertEquals("application/octet-stream", pdfPut.getHeader("Content-Type"))
+            assertFalse(pdfPut.path.orEmpty().contains("private-fixture"))
+            val encryptedPdf = pdfPut.body.readByteArray()
+            assertFalse(encryptedPdf.contentEquals(expectedPdf))
+            fileServer.enqueue(MockResponse().setBody(Buffer().write(encryptedPdf)))
+            val receivingStore = AttachmentStore(object : ContextWrapper(context) {
+                override fun getNoBackupFilesDir() = File(context.cacheDir, "ci-received-pdf")
+            }, http)
+            try {
+                val downloadedPdf = receivingStore.download(deliveredPdf.body) { _, _ -> }
+                assertArrayEquals(expectedPdf, downloadedPdf.readBytes())
+            } finally { receivingStore.clear() }
 
             val devices = container.xmppClient.loadContactSecurity(recipient.jid).devices
             try {

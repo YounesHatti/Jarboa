@@ -1,28 +1,25 @@
 package com.youneshatti.jarboa.data.attachment
 
+import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
 import org.junit.Assert.*
 import org.junit.Test
 
 class AttachmentSendFailureTest {
-    @Test fun stagesAreDistinctAndNeverExposeRawExceptionText() {
+    @Test fun transferFailuresNeverExposeRawExceptionText() {
         val secret = "https://upload.example/private?token=secret#encryption-key"
-        val reports = AttachmentSendStage.entries.map {
-            attachmentSendFailure(it, IllegalStateException(secret))
-        }
-        assertEquals(AttachmentSendStage.entries.size, reports.toSet().size)
-        assertTrue(reports.none { "secret" in it || "https:" in it })
-        assertTrue(reports.all { "Your draft is still here." in it })
+        val reports = listOf(IOException(secret), InterruptedIOException(secret), SSLException(secret),
+            SSLHandshakeException(secret), UnknownHostException(secret)).map(::safeTransferFailure)
+        assertTrue(reports.none { it.message.orEmpty().contains("secret") || it.message.orEmpty().contains("https:") })
     }
 
-    @Test fun networkFailuresHaveSafeUsefulCategories() {
-        assertTrue(safeTransferFailure(SSLException("secret")).message!!.contains("TLS"))
-        val report = attachmentSendFailure(AttachmentSendStage.UPLOADING,
-            safeTransferFailure(UnknownHostException("private-token")))
-        assertTrue(report.contains("resolved"))
-        assertFalse(report.contains("private-token"))
-        assertTrue(attachmentSendFailure(AttachmentSendStage.UPLOADING,
-            AttachmentTransferFailure("The upload server returned HTTP 413.")).contains("413"))
+    @Test fun transientTransportErrorsCanRetryWhileCertificateAndAddressErrorsStop() {
+        assertTrue(safeTransferFailure(InterruptedIOException()).retryable)
+        assertTrue(safeTransferFailure(SSLException("connection closed")).retryable)
+        assertFalse(safeTransferFailure(SSLHandshakeException("certificate")).retryable)
+        assertFalse(safeTransferFailure(UnknownHostException()).retryable)
     }
 }

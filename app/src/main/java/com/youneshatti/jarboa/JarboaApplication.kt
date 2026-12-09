@@ -230,22 +230,6 @@ class AppContainer internal constructor(
         }
     }
 
-    suspend fun sendMessage(
-        recipientJid: String,
-        body: String,
-        replyTo: DirectMessage? = null,
-        onStored: () -> Unit,
-    ) {
-        sendStoredMessage(storeOutgoingMessage(recipientJid, body, replyTo, queued = false, onStored = onStored))
-    }
-
-    internal suspend fun queueTextMessage(
-        recipientJid: String,
-        body: String,
-        replyTo: DirectMessage? = null,
-        onStored: () -> Unit = {},
-    ): DirectMessage = storeOutgoingMessage(recipientJid, body, replyTo, queued = true, onStored = onStored)
-
     internal suspend fun queueAttachment(
         recipientJid: String,
         selected: SelectedAttachment,
@@ -283,12 +267,11 @@ class AppContainer internal constructor(
         (xmppClient.connectionState.value as? XmppConnectionState.Connected)?.boundJid
             ?: accountStore.loadConfig()?.jid ?: error("No signed-in account.")
 
-    private suspend fun storeOutgoingMessage(
+    internal suspend fun queueTextMessage(
         recipientJid: String,
         body: String,
-        replyTo: DirectMessage?,
-        queued: Boolean,
-        onStored: () -> Unit,
+        replyTo: DirectMessage? = null,
+        onStored: () -> Unit = {},
     ): DirectMessage {
         recoverInterruptedSends.await()
         val senderJid = outgoingAccountJid()
@@ -302,7 +285,7 @@ class AppContainer internal constructor(
         // activity closes or sign-out cancels the send during that transaction.
         currentCoroutineContext().ensureActive()
         return withContext(NonCancellable) {
-            messageRepository.prepareOutgoing(recipientJid, senderJid, body, reply, queued).also { onStored() }
+            messageRepository.prepareOutgoing(recipientJid, senderJid, body, reply, queued = true).also { onStored() }
         }
     }
 
