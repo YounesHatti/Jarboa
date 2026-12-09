@@ -7,6 +7,20 @@ local function audit_message(event)
         module:log("error", "JARBOA_TEST_LEAK rejected message was transmitted")
         return
     end
+    if id == "ci-reply" then
+        local reply = stanza:get_child("reply", "urn:xmpp:reply:0")
+        local fallback = stanza:get_child("fallback", "urn:xmpp:fallback:0")
+        local range = fallback and fallback:get_child("body")
+        local wire = tostring(stanza)
+        if not reply or reply.attr.id ~= "ci-forward" or reply.attr.to ~= "alice@jarboa.test" or
+            not fallback or fallback.attr["for"] ~= "urn:xmpp:reply:0" or
+            not range or range.attr.start ~= "0" or not range.attr["end"] or
+            wire:find("Encrypted hello from Alice", 1, true) or wire:find("Encrypted reply from Bob", 1, true) then
+            module:log("error", "JARBOA_TEST_LEAK invalid encrypted reply metadata")
+            return
+        end
+        module:log("info", "JARBOA_TEST_REPLY_METADATA")
+    end
     local encrypted = stanza:get_child("encrypted", "eu.siacs.conversations.axolotl")
     local body = stanza:get_child_text("body") or ""
     if not encrypted or not encrypted:get_child("payload") or

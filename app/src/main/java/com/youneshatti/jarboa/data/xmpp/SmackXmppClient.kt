@@ -5,6 +5,7 @@ import com.youneshatti.jarboa.domain.contact.contactSubscriptionState
 import com.youneshatti.jarboa.domain.model.AccountConfig
 import com.youneshatti.jarboa.domain.model.FailureReason
 import com.youneshatti.jarboa.domain.model.MessageEncryption
+import com.youneshatti.jarboa.domain.model.MessageReply
 import com.youneshatti.jarboa.domain.model.OmemoContactSecurity
 import com.youneshatti.jarboa.domain.model.OmemoContactStatus
 import com.youneshatti.jarboa.domain.model.OmemoSendResult
@@ -54,6 +55,7 @@ import org.jivesoftware.smack.tcp.XMPPTCPConnection
 import org.jivesoftware.smack.tcp.XMPPTCPConnectionConfiguration
 import org.jivesoftware.smack.util.TLSUtils
 import org.jivesoftware.smackx.carbons.packet.CarbonExtension
+import org.jivesoftware.smackx.disco.ServiceDiscoveryManager
 import org.jivesoftware.smackx.omemo.OmemoManager
 import org.jivesoftware.smackx.omemo.OmemoMessage
 import org.jivesoftware.smackx.omemo.element.OmemoElement
@@ -65,6 +67,7 @@ import org.jivesoftware.smackx.pubsub.AccessModel
 import org.jivesoftware.smackx.pubsub.PubSubException
 import org.jivesoftware.smackx.receipts.DeliveryReceiptManager
 import org.jivesoftware.smackx.receipts.DeliveryReceiptRequest
+import org.jivesoftware.smackx.sid.element.OriginIdElement
 import org.jxmpp.jid.BareJid
 import org.jxmpp.jid.Jid
 import org.jxmpp.jid.impl.JidCreate
@@ -271,6 +274,13 @@ class SmackXmppClient(
         recipientJid: String,
         body: String,
         stanzaId: String,
+    ): OmemoSendResult = sendDirectMessage(recipientJid, body, stanzaId, null)
+
+    override suspend fun sendDirectMessage(
+        recipientJid: String,
+        body: String,
+        stanzaId: String,
+        reply: MessageReply?,
     ): OmemoSendResult = withContext(Dispatchers.IO) {
         connectionMutex.withLock {
             val activeConnection = requireConnection()
@@ -279,7 +289,8 @@ class SmackXmppClient(
             val security = loadContactSecurity(manager, recipient, refresh = true)
             check(security.canSend) { security.blockingMessage() }
 
-            val encrypted = manager.encrypt(recipient, body)
+            val fallbackPrefix = replyFallbackPrefix(reply)
+            val encrypted = manager.encrypt(recipient, fallbackPrefix + body)
             val skippedRecipientIds = encrypted.skippedDevices.keys
                 .filter { it.jid == recipient }
                 .mapTo(mutableSetOf()) { it.deviceId }
@@ -300,7 +311,9 @@ class SmackXmppClient(
             }
 
             val builder = StanzaBuilder.buildMessage(stanzaId)
+            builder.addExtension(OriginIdElement(stanzaId))
             DeliveryReceiptRequest.addTo(builder)
+            if (reply != null) builder.addReplyExtensions(reply, fallbackPrefix)
             val stanza = encrypted.buildMessage(builder, recipient)
             ChatManager.getInstanceFor(activeConnection).chatWith(recipient).send(stanza)
             OmemoSendResult(
@@ -378,16 +391,24 @@ class SmackXmppClient(
     }
 
     private fun configureMessaging(activeConnection: XMPPTCPConnection) {
+        ServiceDiscoveryManager.getInstanceFor(activeConnection).apply {
+            addFeature(REPLY_NAMESPACE)
+            addFeature(FALLBACK_NAMESPACE)
+        }
         ChatManager.getInstanceFor(activeConnection).addIncomingListener { from, message, _ ->
             if (message.extensions.any { it is OmemoElement }) return@addIncomingListener
             val body = message.body?.takeIf(String::isNotBlank) ?: return@addIncomingListener
+            val peer = from.toString()
+            val decoded = message.readReply(body, peer, activeConnection.user?.asBareJid()?.toString())
             eventChannel.trySend(
                 XmppEvent.IncomingMessage(
-                    senderJid = from.toString(),
+                    senderJid = peer,
                     stanzaId = message.stanzaId,
-                    body = body,
+                    body = decoded.body,
                     timestamp = System.currentTimeMillis(),
                     encryption = MessageEncryption.UNENCRYPTED_INCOMING,
+                    originId = message.replyOriginId(),
+                    reply = decoded.reply,
                 ),
             )
         }
@@ -472,8 +493,9 @@ class SmackXmppClient(
         override fun onOmemoMessageReceived(stanza: Stanza, decryptedMessage: OmemoMessage.Received) {
             val body = decryptedMessage.body?.takeIf(String::isNotBlank) ?: return
             val sender = decryptedMessage.senderDevice
+            val peer = sender.jid.toString()
             val fingerprint = decryptedMessage.sendersFingerprint.toString()
-            val identity = trustStore.deviceInfo(sender.jid.toString(), sender.deviceId, fingerprint)
+            val identity = trustStore.deviceInfo(peer, sender.deviceId, fingerprint)
             val encryption = when (identity.trust) {
                 OmemoTrustLevel.VERIFIED -> MessageEncryption.OMEMO_VERIFIED
                 OmemoTrustLevel.CHANGED -> MessageEncryption.OMEMO_KEY_CHANGED
@@ -481,15 +503,18 @@ class SmackXmppClient(
                 OmemoTrustLevel.REJECTED,
                 -> MessageEncryption.OMEMO_UNVERIFIED
             }
+            val decoded = stanza.readReply(body, peer, connection?.user?.asBareJid()?.toString())
             eventChannel.trySend(
                 XmppEvent.IncomingMessage(
-                    senderJid = sender.jid.toString(),
+                    senderJid = peer,
                     stanzaId = stanza.stanzaId,
-                    body = body,
+                    body = decoded.body,
                     timestamp = System.currentTimeMillis(),
                     encryption = encryption,
                     senderDeviceId = sender.deviceId,
                     senderFingerprint = fingerprint,
+                    originId = stanza.replyOriginId(),
+                    reply = decoded.reply,
                 ),
             )
         }

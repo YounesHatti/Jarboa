@@ -3,6 +3,7 @@ package com.youneshatti.jarboa.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,7 +24,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -31,6 +31,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -39,6 +41,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -63,10 +67,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -78,6 +85,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.youneshatti.jarboa.BuildConfig
 import com.youneshatti.jarboa.MainViewModel
 import com.youneshatti.jarboa.R
+import com.youneshatti.jarboa.data.message.replyQuote
 import com.youneshatti.jarboa.domain.model.Conversation
 import com.youneshatti.jarboa.domain.model.ContactSubscriptionState
 import com.youneshatti.jarboa.domain.model.DirectMessage
@@ -95,6 +103,7 @@ import com.youneshatti.jarboa.domain.validation.XmppAddressValidator
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
 @Composable
@@ -472,16 +481,32 @@ private fun ConversationScreen(
     viewModel: MainViewModel,
     connectionState: XmppConnectionState,
 ) {
-    val messages by viewModel.messages(jid).collectAsStateWithLifecycle(initialValue = emptyList())
+    val messageFlow = remember(viewModel, jid) { viewModel.messages(jid) }
+    val messages by messageFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val contactSecurity by viewModel.contactSecurity.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     var draft by rememberSaveable(jid) { mutableStateOf("") }
+    var replyToId by rememberSaveable(jid) { mutableStateOf<String?>(null) }
+    var jumpToId by remember(jid) { mutableStateOf<String?>(null) }
     var showSecurityDetails by rememberSaveable(jid) { mutableStateOf(false) }
     var keepAtLatest by rememberSaveable(jid) { mutableStateOf(true) }
     var previousMessageCount by rememberSaveable(jid) { mutableStateOf(0) }
     var automaticScroll by remember { mutableStateOf(false) }
     val security = contactSecurity?.takeIf { it.jid == jid } ?: OmemoContactSecurity.checking(jid)
+    val canSend = security.canSend && connectionState is XmppConnectionState.Connected
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val replyTargets = remember(messages) { messages.filter(DirectMessage::canReplyTo).groupBy(DirectMessage::replyReferenceId) }
+    val replyingTo = replyToId?.let { id -> messages.firstOrNull { it.id == id && it.canReplyTo } }
+    val canSendDraft = canSend && draft.isNotBlank() && (replyToId == null || replyingTo != null)
+
+    fun sendDraft() {
+        if (!canSendDraft) return
+        viewModel.sendMessage(jid, draft, replyingTo)
+        draft = ""
+        replyToId = null
+    }
 
     BackHandler(onBack = viewModel::closeConversation)
 
@@ -524,6 +549,20 @@ private fun ConversationScreen(
         }
     }
 
+    LaunchedEffect(jumpToId) {
+        val id = jumpToId ?: return@LaunchedEffect
+        try {
+            val index = messages.indexOfFirst { it.id == id }
+            if (index >= 0) {
+                keepAtLatest = false
+                listState.animateScrollToItem(index)
+                delay(900)
+            }
+        } finally {
+            if (jumpToId == id) jumpToId = null
+        }
+    }
+
     Scaffold(
         modifier = Modifier.imePadding(),
         topBar = {
@@ -540,40 +579,48 @@ private fun ConversationScreen(
         },
         bottomBar = {
             Column {
-            AttachmentDraftCard(jid, viewModel, security.canSend && connectionState is XmppConnectionState.Connected)
-            Row(
-                modifier = Modifier.fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(12.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                AttachButton(jid, viewModel, security.canSend && connectionState is XmppConnectionState.Connected)
-                OutlinedTextField(
-                    value = draft,
-                    textStyle = MaterialTheme.typography.bodyLarge.forChatContent(),
-                    onValueChange = { draft = it.take(4096) },
-                    modifier = Modifier.weight(1f),
-                    enabled = security.canSend && connectionState is XmppConnectionState.Connected,
-                    placeholder = { Text(if (security.canSend) "Message" else "Waiting for OMEMO") },
-                    maxLines = 4,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = {
-                        if (security.canSend) {
-                            viewModel.sendMessage(jid, draft)
-                            draft = ""
+                val canAttach = canSend && replyToId == null
+                AttachmentDraftCard(jid, viewModel, canAttach)
+                if (replyToId != null) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ReplyPreview(
+                            author = replyingTo?.let { "Replying to ${it.replyAuthor}" } ?: "Reply",
+                            quote = replyingTo?.let { replyQuote(it.body) } ?: "Original message unavailable",
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { replyToId = null }) {
+                            Icon(Icons.Default.Close, contentDescription = "Cancel reply")
                         }
-                    }),
-                )
-                Spacer(Modifier.width(10.dp))
-                Button(
-                    onClick = {
-                        viewModel.sendMessage(jid, draft)
-                        draft = ""
-                    },
-                    enabled = draft.isNotBlank() && security.canSend && connectionState is XmppConnectionState.Connected,
-                    modifier = Modifier.height(56.dp),
-                ) { Text("Send") }
-            }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    AttachButton(jid, viewModel, canAttach)
+                    OutlinedTextField(
+                        value = draft,
+                        textStyle = MaterialTheme.typography.bodyLarge.forChatContent(),
+                        onValueChange = { draft = it.take(4096) },
+                        modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                        enabled = canSend,
+                        placeholder = { Text(if (security.canSend) "Message" else "Waiting for OMEMO") },
+                        maxLines = 4,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { sendDraft() }),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Button(
+                        onClick = ::sendDraft,
+                        enabled = canSendDraft,
+                        modifier = Modifier.height(56.dp),
+                    ) { Text("Send") }
+                }
             }
         },
         containerColor = Color.Black,
@@ -595,10 +642,25 @@ private fun ConversationScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(messages, key = DirectMessage::id) { message ->
+                        val original = message.reply?.let { reply ->
+                            replyTargets[reply.targetId]?.singleOrNull {
+                                it.id != message.id && (reply.senderJid == null || reply.senderJid == it.senderJid)
+                            }
+                        }
                         MessageBubble(
                             message = message,
-                            canRetry = security.canSend && connectionState is XmppConnectionState.Connected,
+                            canRetry = canSend,
                             onRetry = viewModel::retryMessage,
+                            original = original,
+                            highlighted = jumpToId == message.id,
+                            onJump = { jumpToId = it },
+                            onReply = {
+                                replyToId = message.id
+                                if (canSend) {
+                                    focusRequester.requestFocus()
+                                    keyboard?.show()
+                                }
+                            },
                             viewModel = viewModel,
                         )
                     }
@@ -709,63 +771,83 @@ private fun MessageBubble(
     message: DirectMessage,
     canRetry: Boolean,
     onRetry: (DirectMessage) -> Unit,
+    original: DirectMessage?,
+    highlighted: Boolean,
+    onJump: (String) -> Unit,
+    onReply: () -> Unit,
     viewModel: MainViewModel,
 ) {
     val isAttachment = message.body.startsWith("aesgcm:", ignoreCase = true)
-    val bubbleWidth = Modifier.fillMaxWidth(0.82f)
+    val bubbleAlignment = if (message.outgoing) Alignment.CenterEnd else Alignment.CenterStart
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (message.outgoing) Arrangement.End else Arrangement.Start,
     ) {
-        Surface(
-            modifier = if (isAttachment) {
-                bubbleWidth.wrapContentWidth(if (message.outgoing) Alignment.End else Alignment.Start)
-            } else bubbleWidth,
-            shape = RoundedCornerShape(16.dp),
-            color = if (message.outgoing) Color.White else MaterialTheme.colorScheme.surfaceVariant,
-            contentColor = if (message.outgoing) Color.Black else Color.White,
-        ) {
-            Column(modifier = if (isAttachment) Modifier else Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                if (isAttachment) {
-                    AttachmentContent(message, viewModel)
-                } else {
-                    Text(
-                        message.body,
-                        modifier = Modifier.fillMaxWidth(),
-                        style = MaterialTheme.typography.bodyLarge.forChatContent(),
-                    )
-                }
-                val statusPadding = if (isAttachment) {
-                    Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 8.dp)
-                } else Modifier
-                Row(
-                    modifier = Modifier.align(Alignment.End).then(statusPadding),
-                    verticalAlignment = Alignment.CenterVertically,
+        Box(Modifier.fillMaxWidth(0.82f), contentAlignment = bubbleAlignment) {
+            ReplyableMessage(onReply.takeIf { message.canReplyTo }) { onLongPress ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (message.outgoing) Color.White else MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = if (message.outgoing) Color.Black else Color.White,
+                    border = if (highlighted) BorderStroke(2.dp, Color.Gray) else null,
                 ) {
-                    Text(message.encryption.label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.width(7.dp))
-                    Text(formatMessageTime(message.timestamp), style = MaterialTheme.typography.labelSmall)
-                    if (message.outgoing) {
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            message.status.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (message.status == MessageStatus.FAILED) Color(0xFFB3261E) else Color.Unspecified,
-                        )
+                    Column(modifier = if (isAttachment) Modifier else Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        message.reply?.let { reply ->
+                            val inset = if (isAttachment) Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            else Modifier.padding(bottom = 6.dp)
+                            ReplyPreview(
+                                author = original?.replyAuthor ?: reply.senderJid?.substringBefore('@') ?: "Reply",
+                                quote = reply.quote ?: original?.let { replyQuote(it.body) } ?: "Original message unavailable",
+                                modifier = Modifier.fillMaxWidth().then(inset),
+                                onJump = original?.let { target -> { onJump(target.id) } },
+                                onLongPress = onLongPress,
+                            )
+                        }
+                        if (isAttachment) {
+                            AttachmentContent(message, viewModel, onPhotoLongPress = onLongPress)
+                        } else {
+                            Text(
+                                message.body,
+                                modifier = Modifier.fillMaxWidth(),
+                                style = MaterialTheme.typography.bodyLarge.forChatContent(),
+                            )
+                        }
+                        val statusPadding = if (isAttachment) {
+                            Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 8.dp)
+                        } else Modifier
+                        Row(
+                            modifier = Modifier.align(Alignment.End).then(statusPadding),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(message.encryption.label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(7.dp))
+                            Text(formatMessageTime(message.timestamp), style = MaterialTheme.typography.labelSmall)
+                            if (message.outgoing) {
+                                Spacer(Modifier.width(7.dp))
+                                Text(
+                                    message.status.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (message.status == MessageStatus.FAILED) Color(0xFFB3261E) else Color.Unspecified,
+                                )
+                            }
+                        }
+                        if (message.outgoing && message.status == MessageStatus.FAILED) {
+                            TextButton(
+                                onClick = { onRetry(message) },
+                                enabled = canRetry,
+                                modifier = Modifier.align(Alignment.End),
+                            ) { Text("Try again", color = Color(0xFFB3261E)) }
+                        }
                     }
-                }
-                if (message.outgoing && message.status == MessageStatus.FAILED) {
-                    TextButton(
-                        onClick = { onRetry(message) },
-                        enabled = canRetry,
-                        modifier = Modifier.align(Alignment.End),
-                    ) { Text("Try again", color = Color(0xFFB3261E)) }
                 }
             }
         }
     }
 }
+
+private val DirectMessage.replyAuthor: String
+    get() = if (outgoing) "You" else senderJid.substringBefore('@')
 
 private val MessageStatus.label: String
     get() = when (this) {

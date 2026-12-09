@@ -8,6 +8,7 @@ import com.youneshatti.jarboa.data.xmpp.XmppEvent
 import com.youneshatti.jarboa.domain.model.AccountConfig
 import com.youneshatti.jarboa.domain.model.FailureReason
 import com.youneshatti.jarboa.domain.model.MessageEncryption
+import com.youneshatti.jarboa.domain.model.MessageReply
 import com.youneshatti.jarboa.domain.model.OmemoSessionStatus
 import com.youneshatti.jarboa.domain.model.OmemoTrustLevel
 import com.youneshatti.jarboa.domain.model.XmppConnectionState
@@ -88,14 +89,19 @@ class OmemoRuntimeTest {
             }
             val sent = alice.sendDirectMessage("bob@jarboa.test", "Encrypted hello from Alice", "ci-forward")
             assertEquals(MessageEncryption.OMEMO_UNVERIFIED, sent.encryption)
-            assertEquals("Encrypted hello from Alice", bobReceived.await().body)
-            assertEquals(MessageEncryption.OMEMO_UNVERIFIED, bobReceived.await().encryption)
+            val original = bobReceived.await()
+            assertEquals("Encrypted hello from Alice", original.body)
+            assertEquals(MessageEncryption.OMEMO_UNVERIFIED, original.encryption)
+            assertEquals("ci-forward", original.originId)
             val aliceReceived = async {
                 withTimeout(30_000) { alice.events.filterIsInstance<XmppEvent.IncomingMessage>().first { it.stanzaId == "ci-reply" } }
             }
-            bob.sendDirectMessage("alice@jarboa.test", "Encrypted reply from Bob", "ci-reply")
-            assertEquals("Encrypted reply from Bob", aliceReceived.await().body)
-            assertEquals(MessageEncryption.OMEMO_UNVERIFIED, aliceReceived.await().encryption)
+            val reply = MessageReply(requireNotNull(original.originId), original.senderJid, original.body)
+            bob.sendDirectMessage("alice@jarboa.test", "Encrypted reply from Bob", "ci-reply", reply)
+            val receivedReply = aliceReceived.await()
+            assertEquals("Encrypted reply from Bob", receivedReply.body)
+            assertEquals(MessageEncryption.OMEMO_UNVERIFIED, receivedReply.encryption)
+            assertEquals(reply, receivedReply.reply)
 
             // Exercise Smack's real upload discovery and slot parser after R8 optimization.
             val slot = alice.requestUploadSlot("ci-file.jpg", 1234)

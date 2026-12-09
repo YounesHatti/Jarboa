@@ -202,11 +202,11 @@ class MainViewModel(
         }
     }
 
-    fun sendMessage(recipientJid: String, body: String) {
+    fun sendMessage(recipientJid: String, body: String, replyTo: DirectMessage? = null) {
         val message = body.trim()
         if (message.isEmpty()) return
         viewModelScope.launch {
-            runCatching { container.sendMessage(recipientJid, message) }
+            runCatching { container.sendMessage(recipientJid, message, replyTo) }
                 .onFailure { failure ->
                     mutableError.value = failure.message ?: "The message could not be sent."
                 }

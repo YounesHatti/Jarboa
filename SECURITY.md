@@ -34,6 +34,8 @@ Jarboa does not protect:
 
 The Room database and OMEMO key files are app-sandboxed but not separately encrypted. Android/GrapheneOS file-based encryption protects them while the device is locked. Signing out erases message tables, credentials, trust decisions, and local OMEMO keys.
 
+Reply text and quoted excerpts are inside the OMEMO payload. The XMPP reply reference and fallback range are metadata visible to the server.
+
 Verify device fingerprints through a separate trusted channel before treating a contact as verified. “Encrypted, unverified” protects against passive server reading but does not rule out a malicious first-key substitution. OMEMO does not hide addresses, timing, server IPs, device compromise, screenshots, keyboards, accessibility services, or notification access.
 
 ## Release authenticity

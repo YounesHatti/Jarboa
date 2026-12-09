@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.room.Room
 import com.youneshatti.jarboa.data.local.JarboaDatabase
 import com.youneshatti.jarboa.data.message.MessageRepository
+import com.youneshatti.jarboa.data.message.replyQuote
 import com.youneshatti.jarboa.data.security.OmemoTrustStore
 import com.youneshatti.jarboa.data.security.SecureAccountStore
 import com.youneshatti.jarboa.data.xmpp.OmemoBootstrap
@@ -11,6 +12,7 @@ import com.youneshatti.jarboa.data.xmpp.SmackXmppClient
 import com.youneshatti.jarboa.data.xmpp.XmppEvent
 import com.youneshatti.jarboa.domain.model.AccountConfig
 import com.youneshatti.jarboa.domain.model.DirectMessage
+import com.youneshatti.jarboa.domain.model.MessageReply
 import com.youneshatti.jarboa.domain.model.OmemoSessionStatus
 import com.youneshatti.jarboa.domain.model.XmppConnectionState
 import com.youneshatti.jarboa.notifications.JarboaNotifier
@@ -50,7 +52,7 @@ class AppContainer(application: Application) {
         application,
         JarboaDatabase::class.java,
         "jarboa.db",
-    ).addMigrations(JarboaDatabase.MIGRATION_1_2).build()
+    ).addMigrations(JarboaDatabase.MIGRATION_1_2, JarboaDatabase.MIGRATION_2_3).build()
 
     val accountStore = SecureAccountStore(application)
     val settingsStore = SettingsStore(application)
@@ -73,6 +75,8 @@ class AppContainer(application: Application) {
                             encryption = event.encryption,
                             senderDeviceId = event.senderDeviceId,
                             senderFingerprint = event.senderFingerprint,
+                            originId = event.originId,
+                            reply = event.reply,
                         )
                         if (visibleConversation == event.senderJid) {
                             messageRepository.markConversationRead(event.senderJid)
@@ -130,7 +134,7 @@ class AppContainer(application: Application) {
         }
     }
 
-    suspend fun sendMessage(recipientJid: String, body: String) {
+    suspend fun sendMessage(recipientJid: String, body: String, replyTo: DirectMessage? = null) {
         val senderJid = when (val current = xmppClient.connectionState.value) {
             is XmppConnectionState.Connected -> current.boundJid
             else -> accountStore.load()?.let { stored ->
@@ -138,9 +142,15 @@ class AppContainer(application: Application) {
                 stored.config.jid
             } ?: error("No signed-in account.")
         }
-        val local = messageRepository.prepareOutgoing(recipientJid, senderJid, body)
+        val reply = replyTo?.let { target ->
+            require(target.conversationJid == recipientJid && target.canReplyTo) {
+                "The original message is unavailable in this chat."
+            }
+            MessageReply(requireNotNull(target.replyReferenceId), target.senderJid, replyQuote(target.body))
+        }
+        val local = messageRepository.prepareOutgoing(recipientJid, senderJid, body, reply)
         try {
-            val result = xmppClient.sendDirectMessage(recipientJid, body, local.id)
+            val result = xmppClient.sendDirectMessage(recipientJid, local.body, local.id, local.reply)
             messageRepository.markSent(local.id, result.encryption)
         } catch (error: Throwable) {
             messageRepository.markFailed(local.id)
@@ -152,7 +162,7 @@ class AppContainer(application: Application) {
         require(message.outgoing) { "Only outgoing messages can be retried." }
         if (!messageRepository.markPendingForRetry(message.id)) return
         try {
-            val result = xmppClient.sendDirectMessage(message.conversationJid, message.body, message.id)
+            val result = xmppClient.sendDirectMessage(message.conversationJid, message.body, message.id, message.reply)
             messageRepository.markSent(message.id, result.encryption)
         } catch (error: Throwable) {
             messageRepository.markFailed(message.id)

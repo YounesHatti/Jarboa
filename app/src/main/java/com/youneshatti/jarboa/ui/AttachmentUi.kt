@@ -6,7 +6,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -25,13 +25,12 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.youneshatti.jarboa.MainViewModel
 import com.youneshatti.jarboa.data.attachment.EncryptedAttachment
+import com.youneshatti.jarboa.data.attachment.isImageAttachmentExtension
 import com.youneshatti.jarboa.domain.model.DirectMessage
 import com.youneshatti.jarboa.domain.model.MessageEncryption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-
-private val imageExtensions = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "avif")
 
 @Composable
 internal fun AttachButton(jid: String, viewModel: MainViewModel, enabled: Boolean) {
@@ -79,7 +78,7 @@ internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canSend:
             if (draft.jid != jid) Text("Attachment to ${draft.jid}", style = MaterialTheme.typography.labelMedium)
             draft.selected?.let { selected ->
                 Text(selected.name, maxLines = 2, style = MaterialTheme.typography.bodyMedium.forChatContent())
-                if (selected.extension in imageExtensions) {
+                if (isImageAttachmentExtension(selected.extension)) {
                     PrivateImage(selected.file, Modifier.fillMaxWidth().heightIn(max = 100.dp))
                 }
                 Text("${(selected.size / 1024).coerceAtLeast(1)} KB", style = MaterialTheme.typography.labelSmall)
@@ -98,7 +97,11 @@ internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canSend:
 }
 
 @Composable
-internal fun ColumnScope.AttachmentContent(message: DirectMessage, viewModel: MainViewModel) {
+internal fun ColumnScope.AttachmentContent(
+    message: DirectMessage,
+    viewModel: MainViewModel,
+    onPhotoLongPress: (() -> Unit)? = null,
+) {
     val attachment = remember(message.body) { EncryptedAttachment.parse(message.body) }
     val allowed = message.encryption == MessageEncryption.OMEMO_UNVERIFIED ||
         message.encryption == MessageEncryption.OMEMO_VERIFIED
@@ -115,9 +118,9 @@ internal fun ColumnScope.AttachmentContent(message: DirectMessage, viewModel: Ma
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         uri?.let { viewModel.saveAttachment(message.body, it) }
     }
-    val isImage = attachment.extension in imageExtensions
+    val isImage = attachment.isImage
     if (cached != null && isImage) {
-        PhotoAttachment(cached, onSave = { save.launch(attachment.fileName) })
+        PhotoAttachment(cached, onSave = { save.launch(attachment.fileName) }, onLongPress = onPhotoLongPress)
         return
     }
 
@@ -141,7 +144,7 @@ internal fun ColumnScope.AttachmentContent(message: DirectMessage, viewModel: Ma
 }
 
 @Composable
-internal fun ColumnScope.PhotoAttachment(file: File, onSave: () -> Unit) {
+internal fun ColumnScope.PhotoAttachment(file: File, onSave: () -> Unit, onLongPress: (() -> Unit)? = null) {
     val result by rememberPrivateImage(file, maxDimension = 640)
     val preview = result?.getOrNull()
     if (preview == null) {
@@ -166,7 +169,12 @@ internal fun ColumnScope.PhotoAttachment(file: File, onSave: () -> Unit) {
             .sizeIn(maxWidth = 320.dp, maxHeight = 272.dp)
             .aspectRatio(ratio)
             .background(Color.Black)
-            .clickable(onClickLabel = "Open photo") { expanded = true },
+            .combinedClickable(
+                onClickLabel = "Open photo",
+                onLongClickLabel = "Message actions",
+                onLongClick = onLongPress,
+                onClick = { expanded = true },
+            ),
         contentScale = ContentScale.Fit,
     )
 
