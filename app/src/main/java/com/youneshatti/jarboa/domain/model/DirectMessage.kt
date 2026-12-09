@@ -21,6 +21,10 @@ data class DirectMessage(
 
     val canReplyTo: Boolean
         get() = replyReferenceId != null && (!outgoing || status == MessageStatus.SENT || status == MessageStatus.DELIVERED)
+
+    internal val canCancelSend: Boolean
+        get() = outgoing && (status == MessageStatus.QUEUED ||
+            (status == MessageStatus.FAILED && queuedAttachmentFileName != null && body.isEmpty()))
 }
 
 enum class MessageStatus {

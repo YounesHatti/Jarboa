@@ -593,7 +593,7 @@ private fun ConversationScreen(
                     return@Column
                 }
                 val canAttach = !busy && replyToId == null && voiceRecording == null
-                AttachmentDraftCard(jid, viewModel, canAttach && canSend, canQueue = canAttach)
+                AttachmentDraftCard(jid, viewModel, canQueue = canAttach)
                 if (replyToId != null) {
                     Row(
                         Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp),
@@ -879,19 +879,20 @@ private fun MessageBubble(
                                 )
                             }
                         }
-                        if (message.outgoing && message.status == MessageStatus.FAILED) {
-                            TextButton(
-                                onClick = { onRetry(message) },
-                                enabled = canRetry,
-                                modifier = Modifier.align(Alignment.End),
-                            ) { Text("Retry", color = if (canRetry) Color(0xFFB3261E) else Color.DarkGray) }
-                        }
-                        if (message.outgoing && message.status == MessageStatus.QUEUED) {
-                            TextButton(
-                                onClick = { onCancel(message) },
-                                enabled = canCancel,
-                                modifier = Modifier.align(Alignment.End),
-                            ) { Text("Cancel") }
+                        val failed = message.outgoing && message.status == MessageStatus.FAILED
+                        if (failed || message.canCancelSend) {
+                            Row(Modifier.align(Alignment.End)) {
+                                if (message.canCancelSend) {
+                                    TextButton(onClick = { onCancel(message) }, enabled = canCancel) {
+                                        Text(if (failed) "Remove" else "Cancel")
+                                    }
+                                }
+                                if (failed) {
+                                    TextButton(onClick = { onRetry(message) }, enabled = canRetry) {
+                                        Text("Retry", color = if (canRetry) Color(0xFFB3261E) else Color.DarkGray)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

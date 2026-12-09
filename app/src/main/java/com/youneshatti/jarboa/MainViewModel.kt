@@ -7,16 +7,12 @@ import android.net.Uri
 import androidx.core.content.ContextCompat
 import com.youneshatti.jarboa.data.attachment.SelectedAttachment
 import com.youneshatti.jarboa.data.attachment.EncryptedAttachment
-import com.youneshatti.jarboa.data.attachment.AttachmentSendStage
 import com.youneshatti.jarboa.data.attachment.VoiceNotePlayer
-import com.youneshatti.jarboa.data.attachment.attachmentSendFailure
 import com.youneshatti.jarboa.data.attachment.recordVoiceNote
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
@@ -258,7 +254,7 @@ class MainViewModel(
     }
 
     internal fun cancelQueuedMessage(message: DirectMessage) {
-        if (mutableBusy.value || !signedIn.value || message.status != MessageStatus.QUEUED ||
+        if (mutableBusy.value || !signedIn.value || !message.canCancelSend ||
             mutableSelectedConversation.value != message.conversationJid
         ) return
         launchMessageSend {
@@ -270,7 +266,7 @@ class MainViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                mutableError.value = "Jarboa could not cancel the queued message."
+                mutableError.value = "Jarboa could not remove the unsent message."
             }
         }
     }
@@ -296,12 +292,8 @@ class MainViewModel(
             contactSecurity.value?.let { it.jid == jid && it.canSend } == true
 
     private fun launchMessageSend(send: suspend () -> Unit) {
-        trackMessageSend(viewModelScope.launch { send() })
-    }
-
-    private fun trackMessageSend(job: Job) {
         messageSendJobs.removeAll { it.isCompleted }
-        messageSendJobs += job
+        messageSendJobs += viewModelScope.launch { send() }
     }
 
     fun setHideNotificationContent(hidden: Boolean) {
@@ -333,9 +325,7 @@ class MainViewModel(
                     mutableVoiceRecording.update { it?.copy(startedAt = startedAt) }
                 }
                 if (keep && !mutableBusy.value && signedIn.value) {
-                    mutableAttachmentDraft.value = AttachmentDraft(
-                        jid, SelectedAttachment(file, "Voice note", "m4a"), queueOnSend = true,
-                    )
+                    mutableAttachmentDraft.value = AttachmentDraft(jid, SelectedAttachment(file, "Voice note", "m4a"))
                     temporaryFile = null
                 }
             } catch (cancelled: CancellationException) {
@@ -383,7 +373,7 @@ class MainViewModel(
             mutableAttachmentDraft.value = AttachmentDraft(jid, status = "Preparing attachment", working = true)
             try {
                 val selected = container.attachmentStore.select(uri, photo)
-                mutableAttachmentDraft.value = AttachmentDraft(jid, selected = selected, queueOnSend = photo)
+                mutableAttachmentDraft.value = AttachmentDraft(jid, selected = selected)
             } catch (cancelled: CancellationException) { throw cancelled
             } catch (_: Exception) {
                 mutableAttachmentDraft.value = null
@@ -399,55 +389,6 @@ class MainViewModel(
             mutableSelectedConversation.value != draft.jid
         ) return
         if (voicePlayback.value?.file == selected.file) voicePlayer.stop()
-        if (draft.queueOnSend) {
-            queueAttachment(draft, selected)
-            return
-        }
-        if (!canSendTo(draft.jid)) return
-        attachmentJob = viewModelScope.launch {
-            val sendJob = currentCoroutineContext().job
-            mutableAttachmentDraft.value = draft.copy(working = true, status = "Checking encryption")
-            var stage = AttachmentSendStage.CHECKING
-            var stored = false
-            try {
-                check(container.xmppClient.loadContactSecurity(draft.jid).canSend)
-                val body = draft.uploadedBody ?: container.attachmentStore.upload(
-                    selected, container.xmppClient::requestUploadSlot,
-                ) { status, percent ->
-                    stage = when (status) {
-                        "Requesting upload" -> AttachmentSendStage.REQUESTING
-                        "Encrypting" -> AttachmentSendStage.ENCRYPTING
-                        "Uploading" -> AttachmentSendStage.UPLOADING
-                        "Storing" -> AttachmentSendStage.STORING
-                        else -> stage
-                    }
-                    mutableAttachmentDraft.update { it?.copy(status = status, percent = percent) }
-                }
-                stage = AttachmentSendStage.SAVING
-                mutableAttachmentDraft.update {
-                    it?.copy(uploadedBody = body, status = "Saving attachment", percent = null)
-                }
-                container.sendMessage(draft.jid, body) {
-                    stored = true
-                    trackMessageSend(sendJob)
-                    attachmentJob = null
-                    mutableAttachmentDraft.value = null
-                }
-            } catch (cancelled: CancellationException) { throw cancelled
-            } catch (error: Exception) {
-                if (!stored) {
-                    mutableAttachmentDraft.update {
-                        it?.copy(working = false, needsRetry = true, status = attachmentSendFailure(stage, error), percent = null)
-                    }
-                }
-                if (stored || stage == AttachmentSendStage.CHECKING) refreshContactSecurity(draft.jid)
-            } finally {
-                if (stored) withContext(NonCancellable + Dispatchers.IO) { selected.file.delete() }
-            }
-        }
-    }
-
-    private fun queueAttachment(draft: AttachmentDraft, selected: SelectedAttachment) {
         attachmentJob = viewModelScope.launch {
             mutableAttachmentDraft.value = draft.copy(working = true, status = "Saving attachment")
             try {
@@ -472,10 +413,7 @@ class MainViewModel(
             val discarded = mutableAttachmentDraft.value ?: return@launch
             mutableAttachmentDraft.value = null
             if (voicePlayback.value?.file == discarded.selected?.file) voicePlayer.stop()
-            withContext(Dispatchers.IO) {
-                discarded.selected?.file?.delete()
-                discarded.uploadedBody?.let { container.attachmentStore.cached(it)?.delete() }
-            }
+            withContext(Dispatchers.IO) { discarded.selected?.file?.delete() }
         }
     }
 
@@ -600,11 +538,8 @@ data class AttachmentDraft(
     val jid: String,
     val selected: SelectedAttachment? = null,
     val status: String? = null,
-    val percent: Int? = null,
     val working: Boolean = false,
     val needsRetry: Boolean = false,
-    val uploadedBody: String? = null,
-    val queueOnSend: Boolean = false,
 )
 
 data class AttachmentTransfer(val status: String, val percent: Int? = null, val working: Boolean = false)

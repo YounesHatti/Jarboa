@@ -21,7 +21,7 @@ data class SelectedAttachment(val file: File, val name: String, val extension: S
     val size: Long get() = file.length()
 }
 
-private val queuedAttachmentName = Regex("[0-9a-f-]{36}\\.(?:m4a|jpg)")
+private val queuedAttachmentName = Regex("[0-9a-f-]{36}\\.${attachmentExtensionPattern.pattern}")
 
 class AttachmentStore internal constructor(private val context: Context, private val http: AttachmentHttp = AttachmentHttp()) {
     private val root = File(context.noBackupFilesDir, "attachments").apply { mkdirs() }
@@ -40,8 +40,8 @@ class AttachmentStore internal constructor(private val context: Context, private
     internal fun createVoiceNoteFile(): File = File.createTempFile("voice-", ".m4a", staged)
 
     internal suspend fun storeQueuedAttachment(selected: SelectedAttachment): String = withContext(Dispatchers.IO) {
-        require(selected.file.parentFile == staged && selected.extension in setOf("m4a", "jpg") &&
-            selected.file.isFile && selected.size in 1L..EncryptedAttachment.MAX_BYTES)
+        require(selected.file.parentFile == staged && attachmentExtensionPattern.matches(selected.extension) &&
+            selected.file.isFile && selected.size <= EncryptedAttachment.MAX_BYTES)
         val destination = File(queuedAttachments, "${UUID.randomUUID()}.${selected.extension}")
         try {
             selected.file.copyTo(destination)
@@ -108,7 +108,7 @@ class AttachmentStore internal constructor(private val context: Context, private
             }
             coroutine.ensureActive()
             SelectedAttachment(file, name, name.substringAfterLast('.', "bin").lowercase()
-                .takeIf { it.matches(Regex("[a-z0-9]{1,10}")) } ?: "bin")
+                .takeIf(attachmentExtensionPattern::matches) ?: "bin")
         } catch (failure: Throwable) {
             file.delete()
             throw failure

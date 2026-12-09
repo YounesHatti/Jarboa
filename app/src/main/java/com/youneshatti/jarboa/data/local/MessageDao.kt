@@ -59,7 +59,7 @@ interface MessageDao {
     @Query("UPDATE messages SET status = 'FAILED' WHERE id = :id AND outgoing = 1 AND status = 'QUEUED'")
     suspend fun markQueuedFailed(id: String)
 
-    @Query("DELETE FROM messages WHERE id = :id AND outgoing = 1 AND status = 'QUEUED'")
+    @Query("DELETE FROM messages WHERE id = :id AND outgoing = 1 AND (status = 'QUEUED' OR (status = 'FAILED' AND voiceNoteFileName IS NOT NULL AND body = ''))")
     suspend fun cancelQueuedMessage(id: String): Int
 
     @Query("UPDATE messages SET status = 'DELIVERED' WHERE stanzaId = :stanzaId AND outgoing = 1 AND status != 'QUEUED' AND (voiceNoteFileName IS NULL OR body != '')")

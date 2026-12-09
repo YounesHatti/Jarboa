@@ -101,21 +101,19 @@ class ChatPresentationTest {
         val container = (context.applicationContext as JarboaApplication).container
         assertFalse(container.accountStore.hasAccount())
         val recipient = "retry@jarboa.test"
-        container.accountStore.save(AccountConfig("alice@jarboa.test"), "test-only".toCharArray())
+        val sender = "alice@jarboa.test"
+        container.accountStore.save(AccountConfig(sender), "test-only".toCharArray())
         try {
             val body = EncryptedAttachment.create("https://upload.jarboa.test/fixture.m4a").body
             val messages = listOf("An interrupted send", body)
             for (payload in messages) {
-                var stored = false
-                val failed = runCatching {
-                    container.sendMessage(recipient, payload) { stored = true }
-                }.exceptionOrNull()
-                assertTrue(stored)
-                assertEquals("The XMPP connection is offline.", failed?.message)
+                val previous = container.messageRepository.prepareOutgoing(recipient, sender, payload)
+                container.messageRepository.markFailed(previous.id)
                 val message = container.messageRepository.messages(recipient).first().single { it.body == payload }
                 assertEquals(MessageStatus.FAILED, message.status)
 
-                assertTrue(runCatching { container.retryMessage(message) }.isFailure)
+                val failed = runCatching { container.retryMessage(message) }.exceptionOrNull()
+                assertEquals("The XMPP connection is offline.", failed?.message)
                 val retried = container.messageRepository.messages(recipient).first().single { it.body == payload }
                 assertEquals(message, retried)
             }

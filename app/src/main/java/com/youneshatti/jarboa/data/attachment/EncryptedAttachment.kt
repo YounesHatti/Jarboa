@@ -8,6 +8,8 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
+internal val attachmentExtensionPattern = Regex("[a-z0-9]{1,10}")
+
 /** Conversations-compatible AESGCM media sharing. Never expose this URI to a browser. */
 class EncryptedAttachment private constructor(
     val downloadUrl: String,
@@ -16,7 +18,7 @@ class EncryptedAttachment private constructor(
 ) {
     val body: String get() = "aesgcm" + downloadUrl.removePrefix("https") + "#" + (iv + key).hex()
     val extension: String get() = URI(downloadUrl).path.substringAfterLast('.', "")
-        .lowercase().takeIf { it.matches(Regex("[a-z0-9]{1,10}")) } ?: "bin"
+        .lowercase().takeIf(attachmentExtensionPattern::matches) ?: "bin"
     val fileName: String get() = "attachment.$extension"
     val isImage: Boolean get() = isImageAttachmentExtension(extension)
     val isAudio: Boolean get() = isAudioAttachmentExtension(extension)
