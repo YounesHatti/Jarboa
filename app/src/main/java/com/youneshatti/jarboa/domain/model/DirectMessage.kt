@@ -14,7 +14,7 @@ data class DirectMessage(
     val stanzaId: String? = null,
     val originId: String? = null,
     val reply: MessageReply? = null,
-    val voiceNoteFileName: String? = null,
+    val queuedAttachmentFileName: String? = null,
 ) {
     val replyReferenceId: String?
         get() = originId?.takeIf(::isReplyReferenceId) ?: stanzaId?.takeIf(::isReplyReferenceId)

@@ -593,7 +593,7 @@ private fun ConversationScreen(
                     return@Column
                 }
                 val canAttach = !busy && replyToId == null && voiceRecording == null
-                AttachmentDraftCard(jid, viewModel, canAttach && canSend, canQueueVoiceNote = canAttach)
+                AttachmentDraftCard(jid, viewModel, canAttach && canSend, canQueue = canAttach)
                 if (replyToId != null) {
                     Row(
                         Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp),
@@ -822,7 +822,7 @@ private fun MessageBubble(
     onReply: (() -> Unit)?,
     viewModel: MainViewModel,
 ) {
-    val isAttachment = message.voiceNoteFileName != null || message.body.startsWith("aesgcm:", ignoreCase = true)
+    val isAttachment = message.queuedAttachmentFileName != null || message.body.startsWith("aesgcm:", ignoreCase = true)
     val bubbleAlignment = if (message.outgoing) Alignment.CenterEnd else Alignment.CenterStart
     Row(
         modifier = Modifier.fillMaxWidth(),

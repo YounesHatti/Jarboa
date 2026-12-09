@@ -21,10 +21,13 @@ data class SelectedAttachment(val file: File, val name: String, val extension: S
     val size: Long get() = file.length()
 }
 
+private val queuedAttachmentName = Regex("[0-9a-f-]{36}\\.(?:m4a|jpg)")
+
 class AttachmentStore internal constructor(private val context: Context, private val http: AttachmentHttp = AttachmentHttp()) {
     private val root = File(context.noBackupFilesDir, "attachments").apply { mkdirs() }
     private val staged = File(root, "staged").apply { mkdirs() }
-    private val queuedVoiceNotes = File(root, "queued-voice-notes").apply { mkdirs() }
+    // Existing queued recordings already live in this directory.
+    private val queuedAttachments = File(root, "queued-voice-notes").apply { mkdirs() }
     private val downloaded = File(root, "downloaded").apply { mkdirs() }
     private val transferMutex = Mutex()
 
@@ -36,10 +39,10 @@ class AttachmentStore internal constructor(private val context: Context, private
 
     internal fun createVoiceNoteFile(): File = File.createTempFile("voice-", ".m4a", staged)
 
-    internal suspend fun storeQueuedVoiceNote(selected: SelectedAttachment): String = withContext(Dispatchers.IO) {
-        require(selected.file.parentFile == staged && selected.extension == "m4a" &&
+    internal suspend fun storeQueuedAttachment(selected: SelectedAttachment): String = withContext(Dispatchers.IO) {
+        require(selected.file.parentFile == staged && selected.extension in setOf("m4a", "jpg") &&
             selected.file.isFile && selected.size in 1L..EncryptedAttachment.MAX_BYTES)
-        val destination = File(queuedVoiceNotes, "${UUID.randomUUID()}.m4a")
+        val destination = File(queuedAttachments, "${UUID.randomUUID()}.${selected.extension}")
         try {
             selected.file.copyTo(destination)
             destination.name
@@ -49,12 +52,12 @@ class AttachmentStore internal constructor(private val context: Context, private
         }
     }
 
-    internal fun queuedVoiceNote(fileName: String): File? =
-        fileName.takeIf { it.matches(Regex("[0-9a-f-]{36}\\.m4a")) }
-            ?.let { File(queuedVoiceNotes, it).takeIf(File::isFile) }
+    internal fun queuedAttachment(fileName: String): File? =
+        fileName.takeIf(queuedAttachmentName::matches)
+            ?.let { File(queuedAttachments, it).takeIf(File::isFile) }
 
-    internal suspend fun pruneQueuedVoiceNotes(keep: Set<String>) = withContext(Dispatchers.IO) {
-        queuedVoiceNotes.listFiles()?.filter { it.name !in keep }?.forEach { it.delete() }
+    internal suspend fun pruneQueuedAttachments(keep: Set<String>) = withContext(Dispatchers.IO) {
+        queuedAttachments.listFiles()?.filter { it.name !in keep }?.forEach { it.delete() }
     }
 
     suspend fun select(uri: Uri, photo: Boolean): SelectedAttachment = withContext(Dispatchers.IO) {
@@ -219,7 +222,7 @@ class AttachmentStore internal constructor(private val context: Context, private
     suspend fun clear() = withContext(Dispatchers.IO) {
         transferMutex.withLock {
             staged.listFiles()?.forEach { check(it.delete()) }
-            queuedVoiceNotes.listFiles()?.forEach { check(it.delete()) }
+            queuedAttachments.listFiles()?.forEach { check(it.delete()) }
             downloaded.listFiles()?.forEach { check(it.delete()) }
         }
     }

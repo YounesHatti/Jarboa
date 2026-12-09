@@ -73,6 +73,7 @@ class MainViewModel(
     internal val composerDrafts = mutableComposerDrafts.asStateFlow()
     val attachmentDraft = mutableAttachmentDraft.asStateFlow()
     val transfers = mutableTransfers.asStateFlow()
+    internal val queuedUploadProgress = container.queuedUploadProgress
     internal val voiceRecording = mutableVoiceRecording.asStateFlow()
     internal val voicePlayback = voicePlayer.state
 
@@ -262,7 +263,7 @@ class MainViewModel(
         ) return
         launchMessageSend {
             try {
-                queuedVoiceNote(message)?.let { file ->
+                queuedAttachment(message)?.let { file ->
                     if (voicePlayback.value?.file == file) voicePlayer.stop()
                 }
                 container.cancelQueuedMessage(message)
@@ -333,7 +334,7 @@ class MainViewModel(
                 }
                 if (keep && !mutableBusy.value && signedIn.value) {
                     mutableAttachmentDraft.value = AttachmentDraft(
-                        jid, SelectedAttachment(file, "Voice note", "m4a"), recordedVoiceNote = true,
+                        jid, SelectedAttachment(file, "Voice note", "m4a"), queueOnSend = true,
                     )
                     temporaryFile = null
                 }
@@ -382,7 +383,7 @@ class MainViewModel(
             mutableAttachmentDraft.value = AttachmentDraft(jid, status = "Preparing attachment", working = true)
             try {
                 val selected = container.attachmentStore.select(uri, photo)
-                mutableAttachmentDraft.value = AttachmentDraft(jid, selected = selected)
+                mutableAttachmentDraft.value = AttachmentDraft(jid, selected = selected, queueOnSend = photo)
             } catch (cancelled: CancellationException) { throw cancelled
             } catch (_: Exception) {
                 mutableAttachmentDraft.value = null
@@ -398,8 +399,8 @@ class MainViewModel(
             mutableSelectedConversation.value != draft.jid
         ) return
         if (voicePlayback.value?.file == selected.file) voicePlayer.stop()
-        if (draft.recordedVoiceNote) {
-            queueVoiceNote(draft, selected)
+        if (draft.queueOnSend) {
+            queueAttachment(draft, selected)
             return
         }
         if (!canSendTo(draft.jid)) return
@@ -446,16 +447,16 @@ class MainViewModel(
         }
     }
 
-    private fun queueVoiceNote(draft: AttachmentDraft, selected: SelectedAttachment) {
+    private fun queueAttachment(draft: AttachmentDraft, selected: SelectedAttachment) {
         attachmentJob = viewModelScope.launch {
-            mutableAttachmentDraft.value = draft.copy(working = true, status = "Saving voice note")
+            mutableAttachmentDraft.value = draft.copy(working = true, status = "Saving attachment")
             try {
-                container.queueVoiceNote(draft.jid, selected) { mutableAttachmentDraft.value = null }
+                container.queueAttachment(draft.jid, selected) { mutableAttachmentDraft.value = null }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 mutableAttachmentDraft.value = draft.copy(
-                    status = "Couldn’t save the voice note. Your recording is still here.",
+                    status = "Couldn’t save the attachment. Your file is still here.",
                     needsRetry = true,
                 )
             }
@@ -480,8 +481,8 @@ class MainViewModel(
 
     fun cachedAttachment(body: String): File? = container.attachmentStore.cached(body)
 
-    internal fun queuedVoiceNote(message: DirectMessage): File? =
-        message.voiceNoteFileName?.let(container.attachmentStore::queuedVoiceNote)
+    internal fun queuedAttachment(message: DirectMessage): File? =
+        message.queuedAttachmentFileName?.let(container.attachmentStore::queuedAttachment)
 
     fun downloadAttachment(message: DirectMessage) {
         if (downloadJobs[message.id]?.isActive == true || mutableBusy.value || !signedIn.value) return
@@ -603,7 +604,7 @@ data class AttachmentDraft(
     val working: Boolean = false,
     val needsRetry: Boolean = false,
     val uploadedBody: String? = null,
-    val recordedVoiceNote: Boolean = false,
+    val queueOnSend: Boolean = false,
 )
 
 data class AttachmentTransfer(val status: String, val percent: Int? = null, val working: Boolean = false)

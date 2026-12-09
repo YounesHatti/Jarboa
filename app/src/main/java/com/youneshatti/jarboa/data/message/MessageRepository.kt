@@ -34,9 +34,9 @@ class MessageRepository(private val database: JarboaDatabase) {
         body: String,
         reply: MessageReply? = null,
         queued: Boolean = false,
-        voiceNoteFileName: String? = null,
+        queuedAttachmentFileName: String? = null,
     ): DirectMessage {
-        require(voiceNoteFileName == null || (queued && body.isEmpty()))
+        require(queuedAttachmentFileName == null || (queued && body.isEmpty()))
         val timestamp = System.currentTimeMillis()
         val message = MessageEntity(
             id = UUID.randomUUID().toString(),
@@ -49,7 +49,7 @@ class MessageRepository(private val database: JarboaDatabase) {
             status = if (queued) MessageStatus.QUEUED else MessageStatus.PENDING,
             encryption = MessageEncryption.OMEMO_UNVERIFIED,
             reply = reply,
-            voiceNoteFileName = voiceNoteFileName,
+            queuedAttachmentFileName = queuedAttachmentFileName,
         )
         val messageWithStanzaId = message.copy(stanzaId = message.id)
         database.withTransaction {
@@ -133,19 +133,19 @@ class MessageRepository(private val database: JarboaDatabase) {
 
     suspend fun markQueuedFailed(id: String) = database.messageDao().markQueuedFailed(id)
 
-    fun observeNextVoiceNoteToUpload(senderJid: String): Flow<DirectMessage?> =
-        database.messageDao().observeNextVoiceNoteToUpload(senderJid).map { it?.toDomain() }
+    fun observeNextAttachmentToUpload(senderJid: String): Flow<DirectMessage?> =
+        database.messageDao().observeNextAttachmentToUpload(senderJid).map { it?.toDomain() }
 
-    suspend fun queuedVoiceNoteFiles(): Set<String> = database.messageDao().queuedVoiceNoteFiles().toSet()
+    suspend fun queuedAttachmentFiles(): Set<String> = database.messageDao().queuedAttachmentFiles().toSet()
 
-    suspend fun recordVoiceNoteUpload(id: String, body: String): Boolean {
+    suspend fun recordAttachmentUpload(id: String, body: String): Boolean {
         require(EncryptedAttachment.parse(body) != null)
-        return database.messageDao().recordVoiceNoteUpload(id, body) == 1
+        return database.messageDao().recordAttachmentUpload(id, body) == 1
     }
 
-    suspend fun markVoiceNoteUploadFailed(id: String) = database.messageDao().markVoiceNoteUploadFailed(id)
+    suspend fun markAttachmentUploadFailed(id: String) = database.messageDao().markAttachmentUploadFailed(id)
 
-    suspend fun requeueVoiceNoteUpload(id: String) = database.messageDao().requeueVoiceNoteUpload(id)
+    suspend fun requeueAttachmentUpload(id: String) = database.messageDao().requeueAttachmentUpload(id)
 
     suspend fun cancelQueuedMessage(message: DirectMessage): DirectMessage? = database.withTransaction {
         val messages = database.messageDao()
@@ -175,7 +175,11 @@ class MessageRepository(private val database: JarboaDatabase) {
     }
 }
 
-private fun MessageEntity.preview() = if (voiceNoteFileName != null) "Voice note" else attachmentPreview(body)
+private fun MessageEntity.preview() = when (queuedAttachmentFileName?.substringAfterLast('.')) {
+    "m4a" -> "Voice note"
+    "jpg" -> "Photo"
+    else -> attachmentPreview(body)
+}
 
 private fun ConversationEntity.toDomain() = Conversation(
     jid = jid,
@@ -199,5 +203,5 @@ private fun MessageEntity.toDomain() = DirectMessage(
     stanzaId = stanzaId,
     originId = originId,
     reply = reply,
-    voiceNoteFileName = voiceNoteFileName,
+    queuedAttachmentFileName = queuedAttachmentFileName,
 )
