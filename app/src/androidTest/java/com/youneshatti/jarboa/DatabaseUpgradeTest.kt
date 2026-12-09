@@ -4,9 +4,14 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.youneshatti.jarboa.data.local.ConversationEntity
 import com.youneshatti.jarboa.data.local.JarboaDatabase
+import com.youneshatti.jarboa.data.local.MessageEntity
 import com.youneshatti.jarboa.domain.model.MessageEncryption
 import com.youneshatti.jarboa.domain.model.MessageReply
+import com.youneshatti.jarboa.domain.model.MessageStatus
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -14,6 +19,39 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class DatabaseUpgradeTest {
+    @Test
+    fun interruptedSendsKeepTheirPayloadAndCanBeClaimedOnce() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val database = Room.inMemoryDatabaseBuilder(context, JarboaDatabase::class.java).build()
+        val dao = database.messageDao()
+        val jid = "bob@jarboa.test"
+        val pending = MessageEntity(
+            id = "interrupted", stanzaId = "interrupted", conversationJid = jid, senderJid = "alice@jarboa.test",
+            body = "Interrupted reply", timestamp = 1L, outgoing = true, status = MessageStatus.PENDING,
+            encryption = MessageEncryption.OMEMO_UNVERIFIED,
+            reply = MessageReply("original", jid, "Previous message"),
+        )
+        try {
+            database.conversationDao().upsert(ConversationEntity(jid, "Bob", "", 1L, 0))
+            dao.upsert(pending)
+            dao.upsert(pending.copy(id = "delivered", stanzaId = "delivered", status = MessageStatus.DELIVERED))
+
+            dao.markInterruptedSendsFailed()
+            assertEquals(pending.copy(status = MessageStatus.FAILED), dao.findByStanzaId("interrupted"))
+            assertEquals(MessageStatus.DELIVERED, dao.findByStanzaId("delivered")?.status)
+
+            val firstTap = async { dao.markPendingForRetry(pending.id) }
+            val secondTap = async { dao.markPendingForRetry(pending.id) }
+            assertEquals(listOf(0, 1), awaitAll(firstTap, secondTap).sorted())
+            assertEquals(pending, dao.findByStanzaId("interrupted"))
+            dao.markDelivered("interrupted")
+            dao.markFailed(pending.id)
+            assertEquals(MessageStatus.DELIVERED, dao.findByStanzaId("interrupted")?.status)
+        } finally {
+            database.close()
+        }
+    }
+
     @Test
     fun preOmemoHistoryIsPreservedAndNeverRelabeledEncrypted() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

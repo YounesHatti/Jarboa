@@ -37,7 +37,10 @@ import androidx.compose.ui.unit.sp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.youneshatti.jarboa.notifications.JarboaNotifier
+import com.youneshatti.jarboa.data.attachment.EncryptedAttachment
 import com.youneshatti.jarboa.data.attachment.VoiceNotePlayer
+import com.youneshatti.jarboa.domain.model.AccountConfig
+import com.youneshatti.jarboa.domain.model.MessageStatus
 import com.youneshatti.jarboa.ui.PhotoAttachment
 import com.youneshatti.jarboa.ui.ReplyableMessage
 import com.youneshatti.jarboa.ui.VoiceNotePlayback
@@ -47,6 +50,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -58,6 +63,34 @@ class ChatPresentationTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @get:Rule val compose = createComposeRule()
+
+    @Test
+    fun disconnectedSendsRetainTextAndUploadedVoiceNoteForRetry() = runBlocking {
+        val container = (context.applicationContext as JarboaApplication).container
+        assertFalse(container.accountStore.hasAccount())
+        val recipient = "retry@jarboa.test"
+        container.accountStore.save(AccountConfig("alice@jarboa.test"), "test-only".toCharArray())
+        try {
+            val body = EncryptedAttachment.create("https://upload.jarboa.test/fixture.m4a").body
+            val messages = listOf("An interrupted send", body)
+            for (payload in messages) {
+                var stored = false
+                val failed = runCatching {
+                    container.sendMessage(recipient, payload) { stored = true }
+                }.exceptionOrNull()
+                assertTrue(stored)
+                assertEquals("The XMPP connection is offline.", failed?.message)
+                val message = container.messageRepository.messages(recipient).first().single { it.body == payload }
+                assertEquals(MessageStatus.FAILED, message.status)
+
+                assertTrue(runCatching { container.retryMessage(message) }.isFailure)
+                val retried = container.messageRepository.messages(recipient).first().single { it.body == payload }
+                assertEquals(message, retried)
+            }
+        } finally {
+            container.signOut()
+        }
+    }
 
     @Test
     fun voiceNotePlaysAndPausesInTheChat() {

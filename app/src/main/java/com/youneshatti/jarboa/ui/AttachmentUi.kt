@@ -104,7 +104,13 @@ internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canSend:
                 if (!draft.working && draft.selected != null) TextButton(
                     onClick = viewModel::sendAttachment,
                     enabled = canSend && draft.jid == jid,
-                ) { Text(if (isAudio) "Send voice note" else "Send attachment") }
+                ) {
+                    Text(when {
+                        draft.needsRetry -> "Retry"
+                        isAudio -> "Send voice note"
+                        else -> "Send attachment"
+                    })
+                }
             }
         }
     }

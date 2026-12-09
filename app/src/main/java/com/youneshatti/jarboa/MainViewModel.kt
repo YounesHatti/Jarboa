@@ -15,6 +15,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -58,13 +61,16 @@ class MainViewModel(
     private val contactSecurityRefresh = MutableStateFlow(0L)
     private val mutableContactSecurity = MutableStateFlow<OmemoContactSecurity?>(null)
     private val mutableNotificationPrivacy = MutableStateFlow(container.settingsStore.hideNotificationContent)
+    private val mutableComposerDrafts = MutableStateFlow<Map<String, ComposerDraft>>(emptyMap())
     private val mutableAttachmentDraft = MutableStateFlow<AttachmentDraft?>(null)
     private val mutableTransfers = MutableStateFlow<Map<String, AttachmentTransfer>>(emptyMap())
     private val mutableVoiceRecording = MutableStateFlow<VoiceRecording?>(null)
     private val voicePlayer = VoiceNotePlayer(application, viewModelScope)
     private var voiceFinish: CompletableDeferred<Boolean>? = null
     private var attachmentJob: Job? = null
+    private val messageSendJobs = mutableSetOf<Job>()
     private val downloadJobs = mutableMapOf<String, Job>()
+    internal val composerDrafts = mutableComposerDrafts.asStateFlow()
     val attachmentDraft = mutableAttachmentDraft.asStateFlow()
     val transfers = mutableTransfers.asStateFlow()
     internal val voiceRecording = mutableVoiceRecording.asStateFlow()
@@ -217,25 +223,67 @@ class MainViewModel(
         }
     }
 
-    fun sendMessage(recipientJid: String, body: String, replyTo: DirectMessage? = null) {
-        val message = body.trim()
-        if (message.isEmpty()) return
-        viewModelScope.launch {
-            runCatching { container.sendMessage(recipientJid, message, replyTo) }
-                .onFailure { failure ->
-                    mutableError.value = failure.message ?: "The message could not be sent."
+    internal fun editComposerDraft(jid: String, edit: (ComposerDraft) -> ComposerDraft) {
+        if (mutableBusy.value || !signedIn.value || mutableSelectedConversation.value != jid) return
+        val current = mutableComposerDrafts.value[jid] ?: ComposerDraft()
+        if (!current.saving) setComposerDraft(jid, edit(current))
+    }
+
+    private fun setComposerDraft(jid: String, draft: ComposerDraft) {
+        mutableComposerDrafts.update { drafts ->
+            if (draft == ComposerDraft()) drafts - jid else drafts + (jid to draft)
+        }
+    }
+
+    internal fun sendMessage(jid: String, replyTo: DirectMessage?) {
+        val draft = mutableComposerDrafts.value[jid] ?: return
+        val message = draft.text.trim()
+        if (draft.saving || message.isEmpty() || draft.replyToId != replyTo?.id || !canSendTo(jid)) return
+
+        setComposerDraft(jid, draft.copy(saving = true, needsRetry = false))
+        launchMessageSend {
+            var stored = false
+            try {
+                container.sendMessage(jid, message, replyTo) {
+                    stored = true
+                    setComposerDraft(jid, ComposerDraft())
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (stored) refreshContactSecurity(jid)
+                else setComposerDraft(jid, draft.copy(needsRetry = true))
+            }
         }
     }
 
     fun retryMessage(message: DirectMessage) {
-        if (!message.outgoing || message.status != MessageStatus.FAILED) return
-        viewModelScope.launch {
-            runCatching { container.retryMessage(message) }
-                .onFailure { failure ->
-                    mutableError.value = failure.message ?: "The message could not be sent again."
-                }
+        val jid = message.conversationJid
+        if (!message.outgoing || message.status != MessageStatus.FAILED || !canSendTo(jid)) return
+        launchMessageSend {
+            try {
+                container.retryMessage(message)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                refreshContactSecurity(jid)
+            }
         }
+    }
+
+    private fun canSendTo(jid: String): Boolean =
+        signedIn.value && !mutableBusy.value && mutableSelectedConversation.value == jid &&
+            connectionState.value is XmppConnectionState.Connected &&
+            omemoState.value.status == OmemoSessionStatus.READY &&
+            contactSecurity.value?.let { it.jid == jid && it.canSend } == true
+
+    private fun launchMessageSend(send: suspend () -> Unit) {
+        trackMessageSend(viewModelScope.launch { send() })
+    }
+
+    private fun trackMessageSend(job: Job) {
+        messageSendJobs.removeAll { it.isCompleted }
+        messageSendJobs += job
     }
 
     fun setHideNotificationContent(hidden: Boolean) {
@@ -308,10 +356,10 @@ class MainViewModel(
     }
 
     fun selectAttachment(jid: String, uri: Uri, photo: Boolean) {
-        if (attachmentJob?.isActive == true || mutableVoiceRecording.value != null || mutableBusy.value || !signedIn.value) return
-        if (voicePlayback.value?.file == mutableAttachmentDraft.value?.selected?.file) voicePlayer.stop()
+        if (attachmentJob?.isActive == true || mutableVoiceRecording.value != null ||
+            mutableAttachmentDraft.value != null || mutableBusy.value || !signedIn.value
+        ) return
         attachmentJob = viewModelScope.launch {
-            mutableAttachmentDraft.value?.selected?.file?.let { withContext(Dispatchers.IO) { it.delete() } }
             mutableAttachmentDraft.value = AttachmentDraft(jid, status = "Preparing attachment", working = true)
             try {
                 val selected = container.attachmentStore.select(uri, photo)
@@ -327,14 +375,18 @@ class MainViewModel(
     fun sendAttachment() {
         val draft = mutableAttachmentDraft.value ?: return
         val selected = draft.selected ?: return
-        if (attachmentJob?.isActive == true || mutableBusy.value) return
+        if (attachmentJob?.isActive == true || !canSendTo(draft.jid)) return
         if (voicePlayback.value?.file == selected.file) voicePlayer.stop()
         attachmentJob = viewModelScope.launch {
+            val sendJob = currentCoroutineContext().job
             mutableAttachmentDraft.value = draft.copy(working = true, status = "Checking encryption")
             var stage = AttachmentSendStage.CHECKING
+            var stored = false
             try {
                 check(container.xmppClient.loadContactSecurity(draft.jid).canSend)
-                val body = container.attachmentStore.upload(selected, container.xmppClient::requestUploadSlot) { status, percent ->
+                val body = draft.uploadedBody ?: container.attachmentStore.upload(
+                    selected, container.xmppClient::requestUploadSlot,
+                ) { status, percent ->
                     stage = when (status) {
                         "Requesting upload" -> AttachmentSendStage.REQUESTING
                         "Encrypting" -> AttachmentSendStage.ENCRYPTING
@@ -344,31 +396,43 @@ class MainViewModel(
                     }
                     mutableAttachmentDraft.update { it?.copy(status = status, percent = percent) }
                 }
-                // The ordinary OMEMO send path checks device trust again after the upload.
-                // Once queued, retries use the existing message rather than uploading a second copy.
-                stage = AttachmentSendStage.SENDING
-                try { container.sendMessage(draft.jid, body) }
-                finally {
-                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { selected.file.delete() }
+                stage = AttachmentSendStage.SAVING
+                mutableAttachmentDraft.update {
+                    it?.copy(uploadedBody = body, status = "Saving attachment", percent = null)
+                }
+                container.sendMessage(draft.jid, body) {
+                    stored = true
+                    trackMessageSend(sendJob)
+                    attachmentJob = null
                     mutableAttachmentDraft.value = null
                 }
             } catch (cancelled: CancellationException) { throw cancelled
             } catch (error: Exception) {
-                mutableAttachmentDraft.update { it?.copy(working = false, status = attachmentSendFailure(stage, error), percent = null) }
-                if (stage == AttachmentSendStage.CHECKING) refreshContactSecurity(draft.jid)
-                if (mutableAttachmentDraft.value == null) mutableError.value = "The attachment was uploaded, but its message could not be sent. Use Try again on the message."
+                if (!stored) {
+                    mutableAttachmentDraft.update {
+                        it?.copy(working = false, needsRetry = true, status = attachmentSendFailure(stage, error), percent = null)
+                    }
+                }
+                if (stored || stage == AttachmentSendStage.CHECKING) refreshContactSecurity(draft.jid)
+            } finally {
+                if (stored) withContext(NonCancellable + Dispatchers.IO) { selected.file.delete() }
             }
         }
     }
 
     fun discardAttachment() {
+        if (mutableBusy.value || mutableAttachmentDraft.value == null) return
+        val transfer = attachmentJob
         viewModelScope.launch {
-            attachmentJob?.cancelAndJoin()
-            mutableAttachmentDraft.value?.selected?.file?.let {
-                if (voicePlayback.value?.file == it) voicePlayer.stop()
-                withContext(Dispatchers.IO) { it.delete() }
-            }
+            transfer?.cancelAndJoin()
+            if (attachmentJob !== transfer) return@launch
+            val discarded = mutableAttachmentDraft.value ?: return@launch
             mutableAttachmentDraft.value = null
+            if (voicePlayback.value?.file == discarded.selected?.file) voicePlayer.stop()
+            withContext(Dispatchers.IO) {
+                discarded.selected?.file?.delete()
+                discarded.uploadedBody?.let { container.attachmentStore.cached(it)?.delete() }
+            }
         }
     }
 
@@ -442,9 +506,13 @@ class MainViewModel(
         viewModelScope.launch {
             mutableBusy.value = true
             voicePlayer.stop()
+            messageSendJobs.forEach { it.cancel() }
             attachmentJob?.cancelAndJoin()
+            messageSendJobs.joinAll()
+            messageSendJobs.clear()
             downloadJobs.values.toList().forEach { it.cancelAndJoin() }
             downloadJobs.clear()
+            mutableComposerDrafts.value = emptyMap()
             mutableAttachmentDraft.value = null
             mutableTransfers.value = emptyMap()
             XmppConnectionService.stop(getApplication())
@@ -475,12 +543,21 @@ class MainViewModel(
 
 internal data class VoiceRecording(val jid: String, val startedAt: Long? = null, val finishing: Boolean = false)
 
+internal data class ComposerDraft(
+    val text: String = "",
+    val replyToId: String? = null,
+    val saving: Boolean = false,
+    val needsRetry: Boolean = false,
+)
+
 data class AttachmentDraft(
     val jid: String,
     val selected: SelectedAttachment? = null,
     val status: String? = null,
     val percent: Int? = null,
     val working: Boolean = false,
+    val needsRetry: Boolean = false,
+    val uploadedBody: String? = null,
 )
 
 data class AttachmentTransfer(val status: String, val percent: Int? = null, val working: Boolean = false)

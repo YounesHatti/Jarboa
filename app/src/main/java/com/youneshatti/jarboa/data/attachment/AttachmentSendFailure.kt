@@ -7,7 +7,7 @@ import javax.net.ssl.SSLException
 
 internal enum class AttachmentSendStage(val label: String) {
     CHECKING("Encryption check"), REQUESTING("Upload request"), ENCRYPTING("File encryption"),
-    UPLOADING("File upload"), STORING("Local storage"), SENDING("Encrypted message send"),
+    UPLOADING("File upload"), STORING("Local storage"), SAVING("Saving the attachment message"),
 }
 
 /** Only fixed local text and numeric HTTP codes may reach the diagnostic UI. */
@@ -22,5 +22,5 @@ internal fun safeTransferFailure(error: IOException) = AttachmentTransferFailure
 
 internal fun attachmentSendFailure(stage: AttachmentSendStage, error: Exception): String {
     val detail = if (error is AttachmentTransferFailure) " ${error.message}" else ""
-    return "${stage.label} failed.$detail Nothing was sent in plaintext. Please retry."
+    return "${stage.label} failed.$detail Your draft is still here."
 }
