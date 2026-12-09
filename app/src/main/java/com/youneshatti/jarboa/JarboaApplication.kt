@@ -123,14 +123,21 @@ class AppContainer(application: Application) {
                     messageRepository.observeNextVoiceNoteToUpload(jid).distinctUntilChanged().collectLatest voiceNote@{ message ->
                         if (message == null) return@voiceNote
                         voiceUploadMutex.withLock {
-                            if (readyQueueAccount() == jid) uploadQueuedVoiceNote(
-                                message, messageRepository, attachmentStore,
-                                canSend = {
-                                    if (readyQueueAccount() != jid) throw CancellationException("XMPP session changed")
-                                    xmppClient.loadContactSecurity(message.conversationJid).canSend
-                                },
-                                requestSlot = xmppClient::requestUploadSlot,
-                            )
+                            if (readyQueueAccount() != jid) return@withLock
+                            try {
+                                uploadQueuedVoiceNote(
+                                    message, messageRepository, attachmentStore,
+                                    canSend = {
+                                        if (readyQueueAccount() != jid) throw CancellationException("XMPP session changed")
+                                        xmppClient.loadContactSecurity(message.conversationJid).canSend
+                                    },
+                                    requestSlot = xmppClient::requestUploadSlot,
+                                )
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                if (readyQueueAccount() == jid) messageRepository.markVoiceNoteUploadFailed(message.id)
+                            }
                         }
                     }
                 } catch (cancelled: CancellationException) {

@@ -10,6 +10,7 @@ import com.youneshatti.jarboa.data.message.MessageRepository
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
@@ -34,6 +35,7 @@ class AttachmentRuntimeTest {
         server.start()
         val http = AttachmentHttp(OkHttpClient.Builder()
             .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager)
+            .protocols(listOf(Protocol.HTTP_1_1))
             .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build())
         val databaseName = "ci-queued-voice.db"
         val sender = "alice@jarboa.test"
@@ -74,7 +76,7 @@ class AttachmentRuntimeTest {
                         },
                     )
                 }
-                val ready = requireNotNull(messages.firstQueuedMessage(sender))
+                val ready = requireNotNull(messages.firstQueuedMessage(sender)) { "The completed upload link was not queued." }
                 assertEquals(queued.id, ready.id)
                 assertEquals(2, server.requestCount)
                 val interrupted = server.takeRequest()
