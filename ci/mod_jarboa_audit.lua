@@ -2,7 +2,8 @@
 local function audit_message(event)
     local stanza = event.stanza
     local id = stanza.attr.id or ""
-    if id:sub(1, 3) ~= "ci-" then return end
+    local queued = event.origin.username == "queue-sender"
+    if not queued and id:sub(1, 3) ~= "ci-" then return end
     if id == "ci-blocked" then
         module:log("error", "JARBOA_TEST_LEAK rejected message was transmitted")
         return
@@ -27,8 +28,11 @@ local function audit_message(event)
         body:find("Encrypted hello", 1, true) or body:find("Encrypted reply", 1, true) or
         body:find("After reconnect", 1, true) or body:find("While Alice", 1, true) or
         body:find("Text during upload", 1, true) or
+        body:find("Queue fixture", 1, true) or
         body:find("aesgcm:", 1, true) then
         module:log("error", "JARBOA_TEST_LEAK malformed encrypted message: %s", id)
+    elseif queued then
+        module:log("info", "JARBOA_TEST_QUEUED_ENCRYPTED %s", id)
     else
         module:log("info", "JARBOA_TEST_ENCRYPTED %s", id)
     end

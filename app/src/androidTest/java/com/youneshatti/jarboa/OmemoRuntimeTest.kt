@@ -1,7 +1,9 @@
 package com.youneshatti.jarboa
 
+import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.youneshatti.jarboa.data.local.JarboaDatabase
 import com.youneshatti.jarboa.data.security.OmemoTrustStore
 import com.youneshatti.jarboa.data.xmpp.SmackXmppClient
 import com.youneshatti.jarboa.data.xmpp.XmppEvent
@@ -9,15 +11,21 @@ import com.youneshatti.jarboa.domain.model.AccountConfig
 import com.youneshatti.jarboa.domain.model.FailureReason
 import com.youneshatti.jarboa.domain.model.MessageEncryption
 import com.youneshatti.jarboa.domain.model.MessageReply
+import com.youneshatti.jarboa.domain.model.MessageStatus
 import com.youneshatti.jarboa.domain.model.OmemoSessionStatus
 import com.youneshatti.jarboa.domain.model.OmemoTrustLevel
 import com.youneshatti.jarboa.domain.model.XmppConnectionState
 import kotlinx.coroutines.async
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,6 +34,76 @@ import java.io.File
 /** Executes the app's real XMPP client in an R8-optimized APK, against an isolated TLS server. */
 @RunWith(AndroidJUnit4::class)
 class OmemoRuntimeTest {
+    @Test
+    fun offlineQueueDrainsOnceInOrderAfterEncryptedReconnect() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val container = (context.applicationContext as JarboaApplication).container
+        assertFalse(container.accountStore.hasAccount())
+        val peer = SmackXmppClient(OmemoTrustStore(context), File(context.noBackupFilesDir, "omemo"))
+        val sender = AccountConfig("queue-sender@jarboa.test", "10.0.2.2", 5222)
+        val recipient = AccountConfig("queue-peer@jarboa.test", "10.0.2.2", 5222)
+        val received = Channel<XmppEvent.IncomingMessage>(Channel.UNLIMITED)
+        val reader = launch(start = CoroutineStart.UNDISPATCHED) {
+            peer.events.filterIsInstance<XmppEvent.IncomingMessage>().collect {
+                if (it.senderJid == sender.jid) received.send(it)
+            }
+        }
+        try {
+            container.signIn(sender, "ci-queue-sender-password".toCharArray())
+            awaitReady(container.xmppClient)
+            container.xmppClient.disconnect()
+
+            val first = container.queueTextMessage(recipient.jid, "Queue fixture first")
+            val cancelled = container.queueTextMessage(recipient.jid, "Queue fixture cancelled")
+            val last = container.queueTextMessage(recipient.jid, "Queue fixture last")
+            container.messageRepository.cancelQueuedMessage(cancelled)
+            val chat = container.messageRepository.messages(recipient.jid)
+            assertEquals(listOf(first, last), chat.first())
+            assertEquals(MessageStatus.QUEUED, first.status)
+
+            peer.connect(recipient, "ci-queue-peer-password".toCharArray())
+            awaitReady(peer)
+            assertNull(withTimeoutOrNull(500) { received.receive() })
+            assertTrue(container.connectSavedAccount())
+            for (expected in listOf(first, last)) {
+                val actual = withTimeout(30_000) { received.receive() }
+                assertEquals(expected.id, actual.originId)
+                assertEquals(expected.body, actual.body)
+                assertEquals(MessageEncryption.OMEMO_UNVERIFIED, actual.encryption)
+            }
+            withTimeout(30_000) {
+                chat.first { rows ->
+                    rows.size == 2 && rows.all { it.status == MessageStatus.SENT || it.status == MessageStatus.DELIVERED }
+                }
+            }
+
+            container.xmppClient.disconnect()
+            assertTrue(container.connectSavedAccount())
+            awaitReady(container.xmppClient)
+            val devices = container.xmppClient.loadContactSecurity(recipient.jid).devices
+            try {
+                devices.forEach {
+                    container.xmppClient.setDeviceTrust(recipient.jid, it.deviceId, it.fingerprint, OmemoTrustLevel.REJECTED)
+                }
+                val rejected = container.queueTextMessage(recipient.jid, "Queue fixture rejected")
+                withTimeout(30_000) { chat.first { rows -> rows.any { it.id == rejected.id && it.status == MessageStatus.FAILED } } }
+                assertNull(withTimeoutOrNull(1_000) { received.receive() })
+            } finally {
+                devices.forEach {
+                    container.xmppClient.setDeviceTrust(recipient.jid, it.deviceId, it.fingerprint, OmemoTrustLevel.VERIFIED)
+                }
+            }
+        } finally {
+            reader.cancel()
+            container.xmppClient.disconnect()
+            peer.disconnect()
+            container.accountStore.clear()
+            // Leave the shared OMEMO store in place for the other runtime fixtures.
+            val database = Room.databaseBuilder(context, JarboaDatabase::class.java, "jarboa.db").build()
+            try { database.conversationDao().delete(recipient.jid) } finally { database.close() }
+        }
+    }
+
     @Test
     fun cryptoStorageFailureKeepsLoginConnectedAndSendingBlocked() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

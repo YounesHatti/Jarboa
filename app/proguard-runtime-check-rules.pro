@@ -25,6 +25,15 @@
 -keep class androidx.room.RoomDatabase$Builder { public *; }
 -keep class com.youneshatti.jarboa.data.local.** { *; }
 
+# The offline queue test uses the app container and its real message repository.
+-keep class com.youneshatti.jarboa.JarboaApplication { public *; }
+-keep class com.youneshatti.jarboa.AppContainer { public *; }
+-keep class com.youneshatti.jarboa.data.message.MessageRepository { public *; }
+-keep class com.youneshatti.jarboa.data.security.SecureAccountStore {
+    public boolean hasAccount();
+    public void clear();
+}
+
 # Instrumentation is compiled into a separate APK. Preserve the narrow Jarboa API that the test
 # calls across that APK boundary; otherwise R8 may legally change constructor or method signatures
 # in the optimized target APK (for example OmemoTrustStore(Context)), leaving the test APK with a

@@ -12,13 +12,17 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeLeft
@@ -36,12 +40,14 @@ import androidx.compose.ui.unit.size
 import androidx.compose.ui.unit.sp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.lifecycle.viewModelScope
 import com.youneshatti.jarboa.notifications.JarboaNotifier
 import com.youneshatti.jarboa.data.attachment.EncryptedAttachment
 import com.youneshatti.jarboa.data.attachment.VoiceNotePlayer
 import com.youneshatti.jarboa.domain.model.AccountConfig
 import com.youneshatti.jarboa.domain.model.MessageStatus
 import com.youneshatti.jarboa.ui.PhotoAttachment
+import com.youneshatti.jarboa.ui.JarboaApp
 import com.youneshatti.jarboa.ui.ReplyableMessage
 import com.youneshatti.jarboa.ui.VoiceNotePlayback
 import com.youneshatti.jarboa.ui.forChatContent
@@ -63,6 +69,32 @@ class ChatPresentationTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @get:Rule val compose = createComposeRule()
+
+    @Test
+    fun sendAndCancelWorkWhileOffline() = runBlocking {
+        val application = context.applicationContext as JarboaApplication
+        val container = application.container
+        assertFalse(container.accountStore.hasAccount())
+        container.accountStore.save(AccountConfig("alice@jarboa.test"), "test-only".toCharArray())
+        val viewModel = MainViewModel(application, container)
+        try {
+            compose.setContent { JarboaTheme { JarboaApp(viewModel) } }
+            compose.runOnIdle { viewModel.openConversation("queue@jarboa.test") }
+            compose.onNodeWithText("DISCONNECTED").assertIsDisplayed()
+            compose.onNode(hasSetTextAction()).performTextInput("Text queued offline")
+            compose.onNodeWithText("Send").assertIsEnabled().performClick()
+            compose.waitUntil(timeoutMillis = 5_000) {
+                compose.onAllNodesWithText("QUEUED").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Cancel").assertIsEnabled().performClick()
+            compose.waitUntil(timeoutMillis = 5_000) {
+                compose.onAllNodesWithText("Text queued offline").fetchSemanticsNodes().isEmpty()
+            }
+        } finally {
+            viewModel.viewModelScope.cancel()
+            container.signOut()
+        }
+    }
 
     @Test
     fun disconnectedSendsRetainTextAndUploadedVoiceNoteForRetry() = runBlocking {

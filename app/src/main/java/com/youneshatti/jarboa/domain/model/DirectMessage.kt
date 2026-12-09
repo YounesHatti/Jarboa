@@ -23,6 +23,7 @@ data class DirectMessage(
 }
 
 enum class MessageStatus {
+    QUEUED,
     PENDING,
     SENT,
     DELIVERED,

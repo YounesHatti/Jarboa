@@ -7,6 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.youneshatti.jarboa.data.local.ConversationEntity
 import com.youneshatti.jarboa.data.local.JarboaDatabase
 import com.youneshatti.jarboa.data.local.MessageEntity
+import com.youneshatti.jarboa.data.message.MessageRepository
 import com.youneshatti.jarboa.domain.model.MessageEncryption
 import com.youneshatti.jarboa.domain.model.MessageReply
 import com.youneshatti.jarboa.domain.model.MessageStatus
@@ -19,6 +20,43 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class DatabaseUpgradeTest {
+    @Test
+    fun queuedMessageSurvivesReopeningAndCancelStopsAtClaim() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "ci-queue.db"
+        val sender = "alice@jarboa.test"
+        val recipient = "bob@jarboa.test"
+        context.deleteDatabase(name)
+        try {
+            val original = Room.databaseBuilder(context, JarboaDatabase::class.java, name).build()
+            val queued = try {
+                val messages = MessageRepository(original)
+                val keep = messages.prepareOutgoing(recipient, sender, "Keep this text", queued = true)
+                val cancel = messages.prepareOutgoing(recipient, sender, "Cancel this text", queued = true)
+                messages.cancelQueuedMessage(cancel)
+                assertNull(original.messageDao().findByStanzaId(cancel.id))
+                keep
+            } finally {
+                original.close()
+            }
+            val reopened = Room.databaseBuilder(context, JarboaDatabase::class.java, name).build()
+            try {
+                val messages = MessageRepository(reopened)
+                messages.markInterruptedSendsFailed()
+                assertEquals(queued, messages.firstQueuedMessage(sender))
+                assertEquals("Keep this text", reopened.conversationDao().find(recipient)?.latestPreview)
+                assertTrue(messages.claimQueuedMessage(queued.id))
+                messages.cancelQueuedMessage(queued)
+                assertEquals(MessageStatus.PENDING, reopened.messageDao().findByStanzaId(queued.id)?.status)
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+        Unit
+    }
+
     @Test
     fun interruptedSendsKeepTheirPayloadAndCanBeClaimedOnce() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

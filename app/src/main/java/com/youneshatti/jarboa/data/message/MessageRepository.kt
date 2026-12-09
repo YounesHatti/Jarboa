@@ -1,6 +1,7 @@
 package com.youneshatti.jarboa.data.message
 
 import androidx.room.withTransaction
+import com.youneshatti.jarboa.data.attachment.attachmentPreview
 import com.youneshatti.jarboa.data.local.ConversationEntity
 import com.youneshatti.jarboa.data.local.JarboaDatabase
 import com.youneshatti.jarboa.data.local.MessageEntity
@@ -17,6 +18,8 @@ class MessageRepository(private val database: JarboaDatabase) {
     val conversations: Flow<List<Conversation>> = database.conversationDao().observeAll()
         .map { entities -> entities.map(ConversationEntity::toDomain) }
 
+    val queuedMessagesAvailable: Flow<Boolean> = database.messageDao().observeQueuedMessagesAvailable()
+
     fun messages(jid: String): Flow<List<DirectMessage>> =
         database.messageDao().observeForConversation(jid).map { entities ->
             entities.map(MessageEntity::toDomain)
@@ -29,6 +32,7 @@ class MessageRepository(private val database: JarboaDatabase) {
         senderJid: String,
         body: String,
         reply: MessageReply? = null,
+        queued: Boolean = false,
     ): DirectMessage {
         val timestamp = System.currentTimeMillis()
         val message = MessageEntity(
@@ -39,7 +43,7 @@ class MessageRepository(private val database: JarboaDatabase) {
             body = body,
             timestamp = timestamp,
             outgoing = true,
-            status = MessageStatus.PENDING,
+            status = if (queued) MessageStatus.QUEUED else MessageStatus.PENDING,
             encryption = MessageEncryption.OMEMO_UNVERIFIED,
             reply = reply,
         )
@@ -50,7 +54,7 @@ class MessageRepository(private val database: JarboaDatabase) {
                 ConversationEntity(
                     jid = recipientJid,
                     displayName = existing?.displayName ?: recipientJid.substringBefore('@'),
-                    latestPreview = com.youneshatti.jarboa.data.attachment.attachmentPreview(body),
+                    latestPreview = attachmentPreview(body),
                     latestTimestamp = timestamp,
                     unreadCount = existing?.unreadCount ?: 0,
                 ),
@@ -97,7 +101,7 @@ class MessageRepository(private val database: JarboaDatabase) {
                 ConversationEntity(
                     jid = senderJid,
                     displayName = existing?.displayName ?: senderJid.substringBefore('@'),
-                    latestPreview = com.youneshatti.jarboa.data.attachment.attachmentPreview(body),
+                    latestPreview = attachmentPreview(body),
                     latestTimestamp = timestamp,
                     unreadCount = (existing?.unreadCount ?: 0) + 1,
                 ),
@@ -117,6 +121,31 @@ class MessageRepository(private val database: JarboaDatabase) {
     suspend fun markPendingForRetry(id: String): Boolean =
         database.messageDao().markPendingForRetry(id) == 1
 
+    suspend fun firstQueuedMessage(senderJid: String): DirectMessage? =
+        database.messageDao().firstQueuedMessage(senderJid)?.toDomain()
+
+    suspend fun claimQueuedMessage(id: String): Boolean =
+        database.messageDao().claimQueuedMessage(id) == 1
+
+    suspend fun markQueuedFailed(id: String) = database.messageDao().markQueuedFailed(id)
+
+    suspend fun cancelQueuedMessage(message: DirectMessage) = database.withTransaction {
+        val messages = database.messageDao()
+        if (messages.cancelQueuedMessage(message.id) != 1) return@withTransaction
+        val conversations = database.conversationDao()
+        val jid = message.conversationJid
+        val conversation = conversations.find(jid) ?: return@withTransaction
+        val latest = messages.latestInConversation(jid)
+        if (latest == null) {
+            conversations.delete(jid)
+        } else {
+            conversations.upsert(conversation.copy(
+                latestPreview = attachmentPreview(latest.body),
+                latestTimestamp = latest.timestamp,
+            ))
+        }
+    }
+
     suspend fun markDelivered(stanzaId: String) {
         database.messageDao().markDelivered(stanzaId)
     }
@@ -129,7 +158,7 @@ class MessageRepository(private val database: JarboaDatabase) {
 private fun ConversationEntity.toDomain() = Conversation(
     jid = jid,
     displayName = displayName,
-    latestPreview = com.youneshatti.jarboa.data.attachment.attachmentPreview(latestPreview),
+    latestPreview = attachmentPreview(latestPreview),
     latestTimestamp = latestTimestamp,
     unreadCount = unreadCount,
 )

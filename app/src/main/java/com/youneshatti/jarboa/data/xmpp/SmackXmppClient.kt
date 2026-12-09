@@ -281,7 +281,15 @@ class SmackXmppClient(
         body: String,
         stanzaId: String,
         reply: MessageReply?,
-    ): OmemoSendResult = withContext(Dispatchers.IO) {
+    ): OmemoSendResult = checkNotNull(sendDirectMessage(recipientJid, body, stanzaId, reply) { true })
+
+    internal suspend fun sendDirectMessage(
+        recipientJid: String,
+        body: String,
+        stanzaId: String,
+        reply: MessageReply?,
+        claim: suspend () -> Boolean,
+    ): OmemoSendResult? = withContext(Dispatchers.IO) {
         connectionMutex.withLock {
             val activeConnection = requireConnection()
             val manager = requireReadyOmemoManager()
@@ -315,6 +323,8 @@ class SmackXmppClient(
             DeliveryReceiptRequest.addTo(builder)
             if (reply != null) builder.addReplyExtensions(reply, fallbackPrefix)
             val stanza = encrypted.buildMessage(builder, recipient)
+            // A queued text can be cancelled during device discovery and encryption.
+            if (!claim()) return@withLock null
             ChatManager.getInstanceFor(activeConnection).chatWith(recipient).send(stanza)
             OmemoSendResult(
                 encryption = if (security.allUsableDevicesVerified) {

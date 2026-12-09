@@ -4,6 +4,10 @@ import com.youneshatti.jarboa.domain.model.MessageStatus
 
 object MessageStateReducer {
     fun transition(current: MessageStatus, requested: MessageStatus): MessageStatus = when (current) {
+        MessageStatus.QUEUED -> when (requested) {
+            MessageStatus.PENDING, MessageStatus.FAILED -> requested
+            else -> MessageStatus.QUEUED
+        }
         MessageStatus.PENDING -> requested
         MessageStatus.SENT -> when (requested) {
             MessageStatus.DELIVERED -> MessageStatus.DELIVERED

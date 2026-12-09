@@ -19,6 +19,7 @@ import com.youneshatti.jarboa.domain.model.OmemoSessionStatus
 import com.youneshatti.jarboa.domain.model.XmppConnectionState
 import com.youneshatti.jarboa.notifications.JarboaNotifier
 import com.youneshatti.jarboa.settings.SettingsStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -27,6 +28,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -52,6 +54,7 @@ class AppContainer(application: Application) {
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val savedAccountConnectMutex = Mutex()
     private val incomingMessageMutex = Mutex()
+    private val queuedDispatchMutex = Mutex()
     @Volatile private var visibleConversation: String? = null
     private val omemoDirectory = File(application.noBackupFilesDir, "omemo")
     private val omemoTrustStore = OmemoTrustStore(application)
@@ -97,6 +100,25 @@ class AppContainer(application: Application) {
                         }
                     }
                     is XmppEvent.DeliveryReceipt -> messageRepository.markDelivered(event.stanzaId)
+                }
+            }
+        }
+        applicationScope.launch {
+            combine(
+                xmppClient.connectionState, xmppClient.omemoState, messageRepository.queuedMessagesAvailable,
+            ) { connection, omemo, waiting ->
+                waiting && connection is XmppConnectionState.Connected && omemo.status == OmemoSessionStatus.READY
+            }.collect { ready ->
+                if (!ready) return@collect
+                try {
+                    recoverInterruptedSends.await()
+                    while (queuedDispatchMutex.withLock { sendNextQueuedMessage() }) {
+                        // Read the next row afresh because the user can cancel while this one sends.
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Storage failures leave the queue available for the next connection or database change.
                 }
             }
         }
@@ -151,6 +173,23 @@ class AppContainer(application: Application) {
         replyTo: DirectMessage? = null,
         onStored: () -> Unit,
     ) {
+        sendStoredMessage(storeOutgoingMessage(recipientJid, body, replyTo, queued = false, onStored = onStored))
+    }
+
+    internal suspend fun queueTextMessage(
+        recipientJid: String,
+        body: String,
+        replyTo: DirectMessage? = null,
+        onStored: () -> Unit = {},
+    ): DirectMessage = storeOutgoingMessage(recipientJid, body, replyTo, queued = true, onStored = onStored)
+
+    private suspend fun storeOutgoingMessage(
+        recipientJid: String,
+        body: String,
+        replyTo: DirectMessage?,
+        queued: Boolean,
+        onStored: () -> Unit,
+    ): DirectMessage {
         recoverInterruptedSends.await()
         val senderJid = when (val current = xmppClient.connectionState.value) {
             is XmppConnectionState.Connected -> current.boundJid
@@ -165,10 +204,9 @@ class AppContainer(application: Application) {
         // Transfer ownership of the draft only after the transaction commits, even if the
         // activity closes or sign-out cancels the send during that transaction.
         currentCoroutineContext().ensureActive()
-        val local = withContext(NonCancellable) {
-            messageRepository.prepareOutgoing(recipientJid, senderJid, body, reply).also { onStored() }
+        return withContext(NonCancellable) {
+            messageRepository.prepareOutgoing(recipientJid, senderJid, body, reply, queued).also { onStored() }
         }
-        sendStoredMessage(local)
     }
 
     suspend fun retryMessage(message: DirectMessage) {
@@ -190,6 +228,39 @@ class AppContainer(application: Application) {
         }
     }
 
+    private fun readyQueueAccount(): String? {
+        val connected = xmppClient.connectionState.value as? XmppConnectionState.Connected ?: return null
+        return connected.boundJid.takeIf {
+            xmppClient.omemoState.value.status == OmemoSessionStatus.READY && accountStore.loadConfig()?.jid == it
+        }
+    }
+
+    private suspend fun sendNextQueuedMessage(): Boolean {
+        val jid = readyQueueAccount() ?: return false
+        val message = messageRepository.firstQueuedMessage(jid) ?: return false
+        var claimed = false
+        try {
+            val result = xmppClient.sendDirectMessage(message.conversationJid, message.body, message.id, message.reply) {
+                withContext(NonCancellable) {
+                    claimed = readyQueueAccount() == jid && messageRepository.claimQueuedMessage(message.id)
+                }
+                claimed
+            } ?: return readyQueueAccount() == jid
+            withContext(NonCancellable) { messageRepository.markSent(message.id, result.encryption) }
+        } catch (cancelled: CancellationException) {
+            if (claimed) withContext(NonCancellable) { messageRepository.markFailed(message.id) }
+            throw cancelled
+        } catch (_: Exception) {
+            if (claimed) {
+                withContext(NonCancellable) { messageRepository.markFailed(message.id) }
+            } else {
+                if (readyQueueAccount() != jid) return false
+                messageRepository.markQueuedFailed(message.id)
+            }
+        }
+        return true
+    }
+
     fun setVisibleConversation(jid: String?) {
         visibleConversation = jid
         if (jid != null) applicationScope.launch { markConversationRead(jid) }
@@ -201,20 +272,22 @@ class AppContainer(application: Application) {
         notifier.cancelIncoming(jid)
     }
 
-    suspend fun signOut() = withContext(Dispatchers.IO) {
-        val account = accountStore.loadConfig()
-        xmppClient.disconnect()
-        account?.let { OmemoBootstrap.purgeLocalDevices(JidCreate.entityBareFrom(it.jid)) }
-        accountStore.clear()
-        database.clearAllTables()
-        attachmentStore.clear()
-        omemoTrustStore.clear()
-        check(omemoDirectory.deleteRecursively() || !omemoDirectory.exists()) {
-            "Jarboa could not erase its local OMEMO keys."
+    suspend fun signOut() = queuedDispatchMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val account = accountStore.loadConfig()
+            xmppClient.disconnect()
+            account?.let { OmemoBootstrap.purgeLocalDevices(JidCreate.entityBareFrom(it.jid)) }
+            accountStore.clear()
+            database.clearAllTables()
+            attachmentStore.clear()
+            omemoTrustStore.clear()
+            check(omemoDirectory.deleteRecursively() || !omemoDirectory.exists()) {
+                "Jarboa could not erase its local OMEMO keys."
+            }
+            check(omemoDirectory.mkdirs() || omemoDirectory.isDirectory) {
+                "Jarboa could not recreate its private OMEMO key directory."
+            }
+            notifier.cancelAll()
         }
-        check(omemoDirectory.mkdirs() || omemoDirectory.isDirectory) {
-            "Jarboa could not recreate its private OMEMO key directory."
-        }
-        notifier.cancelAll()
     }
 }
