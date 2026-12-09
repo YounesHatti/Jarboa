@@ -235,7 +235,7 @@ internal fun ColumnScope.PhotoAttachment(
                 if (result == null) "Loading photo…" else "Image preview unavailable",
                 style = MaterialTheme.typography.bodySmall,
             )
-            if (result != null) AttachmentAction("Save a copy", onSave)
+            if (result != null && onSave != null) AttachmentAction("Save a copy", onSave)
         }
         return
     }
