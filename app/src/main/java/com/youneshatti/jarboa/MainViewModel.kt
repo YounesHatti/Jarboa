@@ -238,21 +238,35 @@ class MainViewModel(
     internal fun sendMessage(jid: String, replyTo: DirectMessage?) {
         val draft = mutableComposerDrafts.value[jid] ?: return
         val message = draft.text.trim()
-        if (draft.saving || message.isEmpty() || draft.replyToId != replyTo?.id || !canSendTo(jid)) return
+        if (draft.saving || message.isEmpty() || draft.replyToId != replyTo?.id ||
+            !signedIn.value || mutableBusy.value || mutableSelectedConversation.value != jid
+        ) return
 
         setComposerDraft(jid, draft.copy(saving = true, needsRetry = false))
         launchMessageSend {
-            var stored = false
             try {
-                container.sendMessage(jid, message, replyTo) {
-                    stored = true
+                container.queueTextMessage(jid, message, replyTo) {
                     setComposerDraft(jid, ComposerDraft())
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (stored) refreshContactSecurity(jid)
-                else setComposerDraft(jid, draft.copy(needsRetry = true))
+                setComposerDraft(jid, draft.copy(needsRetry = true))
+            }
+        }
+    }
+
+    internal fun cancelQueuedMessage(message: DirectMessage) {
+        if (mutableBusy.value || !signedIn.value || message.status != MessageStatus.QUEUED ||
+            mutableSelectedConversation.value != message.conversationJid
+        ) return
+        launchMessageSend {
+            try {
+                container.messageRepository.cancelQueuedMessage(message)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                mutableError.value = "Jarboa could not cancel the queued message."
             }
         }
     }

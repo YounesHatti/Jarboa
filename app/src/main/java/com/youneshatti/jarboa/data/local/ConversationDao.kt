@@ -16,6 +16,9 @@ interface ConversationDao {
     @Upsert
     suspend fun upsert(conversation: ConversationEntity)
 
+    @Query("DELETE FROM conversations WHERE jid = :jid")
+    suspend fun delete(jid: String)
+
     @Query("UPDATE conversations SET unreadCount = 0 WHERE jid = :jid")
     suspend fun markRead(jid: String)
 }

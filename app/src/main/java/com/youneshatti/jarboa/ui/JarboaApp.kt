@@ -510,7 +510,7 @@ private fun ConversationScreen(
     val focus = LocalFocusManager.current
     val replyTargets = remember(messages) { messages.filter(DirectMessage::canReplyTo).groupBy(DirectMessage::replyReferenceId) }
     val replyingTo = replyToId?.let { id -> messages.firstOrNull { it.id == id && it.canReplyTo } }
-    val canSendDraft = canSend && !draft.saving && draft.text.isNotBlank() && (replyToId == null || replyingTo != null)
+    val canSendDraft = !busy && !draft.saving && draft.text.isNotBlank() && (replyToId == null || replyingTo != null)
 
     fun sendDraft() {
         if (!canSendDraft) return
@@ -690,6 +690,8 @@ private fun ConversationScreen(
                             message = message,
                             canRetry = canSend,
                             onRetry = viewModel::retryMessage,
+                            canCancel = !busy,
+                            onCancel = viewModel::cancelQueuedMessage,
                             original = original,
                             highlighted = jumpToId == message.id,
                             onJump = { jumpToId = it },
@@ -724,7 +726,7 @@ private fun ConversationScreen(
 private fun OmemoSecurityBanner(security: OmemoContactSecurity, connected: Boolean, onClick: () -> Unit) {
     val (label, colors) = when {
         !connected ->
-            "DISCONNECTED · SENDING PAUSED" to (Color(0xFF2A2418) to Color(0xFFFFE0A3))
+            "DISCONNECTED" to (Color(0xFF2A2418) to Color(0xFFFFE0A3))
         security.status == OmemoContactStatus.CHECKING ->
             "OMEMO · CHECKING DEVICES" to (Color(0xFF1E1E1E) to Color.White)
         security.hasChangedIdentity ->
@@ -812,6 +814,8 @@ private fun MessageBubble(
     message: DirectMessage,
     canRetry: Boolean,
     onRetry: (DirectMessage) -> Unit,
+    canCancel: Boolean,
+    onCancel: (DirectMessage) -> Unit,
     original: DirectMessage?,
     highlighted: Boolean,
     onJump: (String) -> Unit,
@@ -860,7 +864,7 @@ private fun MessageBubble(
                             modifier = Modifier.align(Alignment.End).then(statusPadding),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (message.status != MessageStatus.PENDING && message.status != MessageStatus.FAILED) {
+                            if (message.status == MessageStatus.SENT || message.status == MessageStatus.DELIVERED) {
                                 Text(message.encryption.label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.width(7.dp))
                             }
@@ -882,6 +886,13 @@ private fun MessageBubble(
                                 modifier = Modifier.align(Alignment.End),
                             ) { Text("Retry", color = if (canRetry) Color(0xFFB3261E) else Color.DarkGray) }
                         }
+                        if (message.outgoing && message.status == MessageStatus.QUEUED) {
+                            TextButton(
+                                onClick = { onCancel(message) },
+                                enabled = canCancel,
+                                modifier = Modifier.align(Alignment.End),
+                            ) { Text("Cancel") }
+                        }
                     }
                 }
             }
@@ -894,6 +905,7 @@ private val DirectMessage.replyAuthor: String
 
 private val MessageStatus.label: String
     get() = when (this) {
+        MessageStatus.QUEUED -> "QUEUED"
         MessageStatus.PENDING -> "SENDING…"
         MessageStatus.SENT -> "SENT"
         MessageStatus.DELIVERED -> "DELIVERED"
