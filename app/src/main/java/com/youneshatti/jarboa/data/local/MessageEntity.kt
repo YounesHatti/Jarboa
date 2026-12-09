@@ -1,6 +1,7 @@
 package com.youneshatti.jarboa.data.local
 
 import androidx.room.Embedded
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -38,5 +39,6 @@ data class MessageEntity(
     val senderFingerprint: String? = null,
     val originId: String? = null,
     @Embedded(prefix = "reply_") val reply: MessageReply? = null,
-    val voiceNoteFileName: String? = null,
+    // Keep the SQLite column name used by existing queued voice notes.
+    @ColumnInfo(name = "voiceNoteFileName") val queuedAttachmentFileName: String? = null,
 )

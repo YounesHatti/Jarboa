@@ -1,10 +1,16 @@
 package com.youneshatti.jarboa
 
+import android.content.ContextWrapper
+import android.graphics.Bitmap
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.youneshatti.jarboa.data.attachment.EncryptedAttachment
+import com.youneshatti.jarboa.data.attachment.AttachmentHttp
+import com.youneshatti.jarboa.data.attachment.AttachmentStore
 import com.youneshatti.jarboa.data.attachment.SelectedAttachment
+import com.youneshatti.jarboa.data.attachment.UploadSlot
+import com.youneshatti.jarboa.data.attachment.cryptAttachment
 import com.youneshatti.jarboa.data.local.JarboaDatabase
 import com.youneshatti.jarboa.data.security.OmemoTrustStore
 import com.youneshatti.jarboa.data.xmpp.SmackXmppClient
@@ -18,7 +24,9 @@ import com.youneshatti.jarboa.domain.model.OmemoSessionStatus
 import com.youneshatti.jarboa.domain.model.OmemoTrustLevel
 import com.youneshatti.jarboa.domain.model.XmppConnectionState
 import kotlinx.coroutines.async
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterIsInstance
@@ -28,10 +36,23 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.EventListener
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 /** Executes the app's real XMPP client in an R8-optimized APK, against an isolated TLS server. */
 @RunWith(AndroidJUnit4::class)
@@ -39,8 +60,33 @@ class OmemoRuntimeTest {
     @Test
     fun offlineQueueDrainsOnceInOrderAfterEncryptedReconnect() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val container = (context.applicationContext as JarboaApplication).container
-        assertFalse(container.accountStore.hasAccount())
+        val application = context.applicationContext as JarboaApplication
+        assertFalse(application.container.accountStore.hasAccount())
+        val certificate = HeldCertificate.Builder().commonName("localhost").addSubjectAlternativeName("localhost").build()
+        val serverTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val clientTls = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        val fileServer = MockWebServer()
+        fileServer.useHttps(serverTls.sslSocketFactory(), false)
+        fileServer.start()
+        val cancelledUpload = CompletableDeferred<Unit>()
+        val http = AttachmentHttp(OkHttpClient.Builder()
+            .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager)
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .readTimeout(90, TimeUnit.SECONDS)
+            .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+            .eventListener(object : EventListener() {
+                override fun callFailed(call: Call, ioe: IOException) {
+                    if (call.isCanceled()) cancelledUpload.complete(Unit)
+                }
+            })
+            .build())
+        val storage = object : ContextWrapper(context) {
+            override fun getNoBackupFilesDir() = File(context.cacheDir, "ci-photo-queue-files")
+        }
+        val store = AttachmentStore(storage, http)
+        val container = AppContainer(application, store) { name, _ ->
+            UploadSlot(fileServer.url("/put/$name").toString(), fileServer.url("/get/$name").toString(), emptyMap())
+        }
         val peer = SmackXmppClient(OmemoTrustStore(context), File(context.noBackupFilesDir, "omemo"))
         val sender = AccountConfig("queue-sender@jarboa.test", "10.0.2.2", 5222)
         val recipient = AccountConfig("queue-peer@jarboa.test", "10.0.2.2", 5222)
@@ -59,19 +105,18 @@ class OmemoRuntimeTest {
             val cancelled = container.queueTextMessage(recipient.jid, "Queue fixture cancelled")
             val last = container.queueTextMessage(recipient.jid, "Queue fixture last")
             container.messageRepository.cancelQueuedMessage(cancelled)
-            val store = container.attachmentStore
             val discarded = store.createVoiceNoteFile().also { it.writeTestAudio() }
-            val cancelledVoice = container.queueVoiceNote(recipient.jid, SelectedAttachment(discarded, "Voice note", "m4a"))
-            val discardedName = requireNotNull(cancelledVoice.voiceNoteFileName)
-            assertNotNull(store.queuedVoiceNote(discardedName))
+            val cancelledVoice = container.queueAttachment(recipient.jid, SelectedAttachment(discarded, "Voice note", "m4a"))
+            val discardedName = requireNotNull(cancelledVoice.queuedAttachmentFileName)
+            assertNotNull(store.queuedAttachment(discardedName))
             container.cancelQueuedMessage(cancelledVoice)
-            assertNull(store.queuedVoiceNote(discardedName))
+            assertNull(store.queuedAttachment(discardedName))
 
             val recording = store.createVoiceNoteFile().also { it.writeTestAudio() }
-            val queuedVoice = container.queueVoiceNote(recipient.jid, SelectedAttachment(recording, "Voice note", "m4a"))
+            val queuedVoice = container.queueAttachment(recipient.jid, SelectedAttachment(recording, "Voice note", "m4a"))
             // Model a confirmed upload saved before the XMPP session came back.
             val upload = EncryptedAttachment.create("https://upload.jarboa.test/queued.m4a").body
-            assertTrue(container.messageRepository.recordVoiceNoteUpload(queuedVoice.id, upload))
+            assertTrue(container.messageRepository.recordAttachmentUpload(queuedVoice.id, upload))
             val uploadedVoice = queuedVoice.copy(body = upload)
             val chat = container.messageRepository.messages(recipient.jid)
             assertEquals(listOf(first, last, uploadedVoice), chat.first())
@@ -90,13 +135,56 @@ class OmemoRuntimeTest {
             withTimeout(30_000) {
                 chat.first { rows ->
                     rows.size == 3 && rows.all { it.status == MessageStatus.SENT || it.status == MessageStatus.DELIVERED } &&
-                        rows.none { it.voiceNoteFileName != null }
+                        rows.none { it.queuedAttachmentFileName != null }
                 }
             }
 
+            // Hold the first photo upload open while the same chat sends another text.
             container.xmppClient.disconnect()
+            val photoFile = File(storage.noBackupFilesDir, "attachments/staged/fixture-photo")
+            val bitmap = Bitmap.createBitmap(96, 64, Bitmap.Config.ARGB_8888)
+            try {
+                photoFile.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
+            } finally { bitmap.recycle() }
+            val expectedPhoto = photoFile.readBytes()
+            val photo = container.queueAttachment(recipient.jid, SelectedAttachment(photoFile, "Photo.jpg", "jpg"))
+            val localPhoto = requireNotNull(store.queuedAttachment(requireNotNull(photo.queuedAttachmentFileName)))
+            assertArrayEquals(expectedPhoto, localPhoto.readBytes())
+            assertEquals(0, fileServer.requestCount)
+            fileServer.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            fileServer.enqueue(MockResponse().setResponseCode(201))
             assertTrue(container.connectSavedAccount())
-            awaitReady(container.xmppClient)
+            val firstPut = requireNotNull(withContext(Dispatchers.IO) { fileServer.takeRequest(30, TimeUnit.SECONDS) })
+            assertEquals("PUT", firstPut.method)
+            assertEquals(photo.id, container.queuedUploadProgress.value?.messageId)
+
+            val textDuringUpload = container.queueTextMessage(recipient.jid, "Queue fixture during photo")
+            val textReceived = withTimeout(30_000) { received.receive() }
+            assertEquals(textDuringUpload.id, textReceived.originId)
+            assertEquals(textDuringUpload.body, textReceived.body)
+            assertEquals(MessageEncryption.OMEMO_UNVERIFIED, textReceived.encryption)
+            assertEquals(1, fileServer.requestCount)
+
+            container.xmppClient.disconnect()
+            withTimeout(15_000) { cancelledUpload.await() }
+            assertEquals(photo, chat.first().single { it.id == photo.id })
+            assertTrue(localPhoto.isFile)
+
+            assertTrue(container.connectSavedAccount())
+            val deliveredPhoto = withTimeout(30_000) { received.receive() }
+            assertEquals(photo.id, deliveredPhoto.originId)
+            assertEquals(MessageEncryption.OMEMO_UNVERIFIED, deliveredPhoto.encryption)
+            val attachment = requireNotNull(EncryptedAttachment.parse(deliveredPhoto.body))
+            assertTrue(attachment.isImage)
+            val secondPut = requireNotNull(withContext(Dispatchers.IO) { fileServer.takeRequest(10, TimeUnit.SECONDS) })
+            assertNotEquals(firstPut.path, secondPut.path)
+            assertEquals(2, fileServer.requestCount)
+            val ciphertext = secondPut.body.readByteArray()
+            assertFalse(ciphertext.contentEquals(expectedPhoto))
+            val decrypted = ByteArrayOutputStream()
+            cryptAttachment(ciphertext.inputStream(), decrypted, attachment, encrypt = false)
+            assertArrayEquals(expectedPhoto, decrypted.toByteArray())
+
             val devices = container.xmppClient.loadContactSecurity(recipient.jid).devices
             try {
                 devices.forEach {
@@ -118,6 +206,8 @@ class OmemoRuntimeTest {
             // Leave the shared OMEMO store in place for the other runtime fixtures.
             val database = Room.databaseBuilder(context, JarboaDatabase::class.java, "jarboa.db").build()
             try { database.conversationDao().delete(recipient.jid) } finally { database.close() }
+            store.clear()
+            fileServer.shutdown()
         }
     }
 

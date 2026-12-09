@@ -3,8 +3,10 @@ package com.youneshatti.jarboa
 import android.app.Application
 import androidx.room.Room
 import com.youneshatti.jarboa.data.attachment.AttachmentStore
+import com.youneshatti.jarboa.data.attachment.AttachmentUploadProgress
 import com.youneshatti.jarboa.data.attachment.SelectedAttachment
-import com.youneshatti.jarboa.data.attachment.uploadQueuedVoiceNote
+import com.youneshatti.jarboa.data.attachment.UploadSlot
+import com.youneshatti.jarboa.data.attachment.uploadQueuedAttachment
 import com.youneshatti.jarboa.data.local.JarboaDatabase
 import com.youneshatti.jarboa.data.message.MessageRepository
 import com.youneshatti.jarboa.data.message.replyQuote
@@ -35,6 +37,9 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -56,12 +61,18 @@ class JarboaApplication : Application() {
     }
 }
 
-class AppContainer(application: Application) {
+class AppContainer internal constructor(
+    application: Application,
+    val attachmentStore: AttachmentStore = AttachmentStore(application),
+    requestQueuedUploadSlot: (suspend (String, Long) -> UploadSlot)? = null,
+) {
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val savedAccountConnectMutex = Mutex()
     private val incomingMessageMutex = Mutex()
     private val queuedDispatchMutex = Mutex()
-    private val voiceUploadMutex = Mutex()
+    private val attachmentUploadMutex = Mutex()
+    private val mutableQueuedUploadProgress = MutableStateFlow<AttachmentUploadProgress?>(null)
+    internal val queuedUploadProgress = mutableQueuedUploadProgress.asStateFlow()
     @Volatile private var visibleConversation: String? = null
     private val omemoDirectory = File(application.noBackupFilesDir, "omemo")
     private val omemoTrustStore = OmemoTrustStore(application)
@@ -75,10 +86,9 @@ class AppContainer(application: Application) {
     val accountStore = SecureAccountStore(application)
     val settingsStore = SettingsStore(application)
     val messageRepository = MessageRepository(database)
-    val attachmentStore = AttachmentStore(application)
     private val recoverInterruptedSends = applicationScope.async {
         messageRepository.markInterruptedSendsFailed()
-        attachmentStore.pruneQueuedVoiceNotes(messageRepository.queuedVoiceNoteFiles())
+        attachmentStore.pruneQueuedAttachments(messageRepository.queuedAttachmentFiles())
     }
     val xmppClient = SmackXmppClient(omemoTrustStore, omemoDirectory)
     private val notifier = JarboaNotifier(application, settingsStore)
@@ -120,30 +130,39 @@ class AppContainer(application: Application) {
                 if (jid == null) return@collectLatest
                 try {
                     recoverInterruptedSends.await()
-                    messageRepository.observeNextVoiceNoteToUpload(jid).distinctUntilChanged().collectLatest voiceNote@{ message ->
-                        if (message == null) return@voiceNote
-                        voiceUploadMutex.withLock {
+                    messageRepository.observeNextAttachmentToUpload(jid).distinctUntilChanged().collectLatest attachment@{ message ->
+                        if (message == null) return@attachment
+                        attachmentUploadMutex.withLock {
                             if (readyQueueAccount() != jid) return@withLock
+                            mutableQueuedUploadProgress.value = AttachmentUploadProgress(message.id, "Checking encryption")
                             try {
-                                uploadQueuedVoiceNote(
+                                uploadQueuedAttachment(
                                     message, messageRepository, attachmentStore,
                                     canSend = {
                                         if (readyQueueAccount() != jid) throw CancellationException("XMPP session changed")
                                         xmppClient.loadContactSecurity(message.conversationJid).canSend
                                     },
-                                    requestSlot = xmppClient::requestUploadSlot,
+                                    requestSlot = requestQueuedUploadSlot ?: xmppClient::requestUploadSlot,
+                                    progress = { status, percent ->
+                                        mutableQueuedUploadProgress.update { current ->
+                                            if (current?.messageId == message.id) current.copy(status = status, percent = percent)
+                                            else current
+                                        }
+                                    },
                                 )
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
-                                if (readyQueueAccount() == jid) messageRepository.markVoiceNoteUploadFailed(message.id)
+                                if (readyQueueAccount() == jid) messageRepository.markAttachmentUploadFailed(message.id)
+                            } finally {
+                                mutableQueuedUploadProgress.value = null
                             }
                         }
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    // A storage error leaves queued recordings intact for the next connection.
+                    // A storage error leaves queued attachments intact for the next connection.
                 }
             }
         }
@@ -227,7 +246,7 @@ class AppContainer(application: Application) {
         onStored: () -> Unit = {},
     ): DirectMessage = storeOutgoingMessage(recipientJid, body, replyTo, queued = true, onStored = onStored)
 
-    internal suspend fun queueVoiceNote(
+    internal suspend fun queueAttachment(
         recipientJid: String,
         selected: SelectedAttachment,
         onStored: () -> Unit = {},
@@ -236,13 +255,13 @@ class AppContainer(application: Application) {
         val senderJid = outgoingAccountJid()
         currentCoroutineContext().ensureActive()
         return withContext(NonCancellable) {
-            val fileName = attachmentStore.storeQueuedVoiceNote(selected)
+            val fileName = attachmentStore.storeQueuedAttachment(selected)
             val message = try {
                 messageRepository.prepareOutgoing(
-                    recipientJid, senderJid, body = "", queued = true, voiceNoteFileName = fileName,
+                    recipientJid, senderJid, body = "", queued = true, queuedAttachmentFileName = fileName,
                 )
             } catch (failure: Throwable) {
-                withContext(Dispatchers.IO) { attachmentStore.queuedVoiceNote(fileName)?.delete() }
+                withContext(Dispatchers.IO) { attachmentStore.queuedAttachment(fileName)?.delete() }
                 throw failure
             }
             onStored()
@@ -253,9 +272,9 @@ class AppContainer(application: Application) {
 
     internal suspend fun cancelQueuedMessage(message: DirectMessage): Unit = withContext(NonCancellable) {
         val cancelled = messageRepository.cancelQueuedMessage(message) ?: return@withContext
-        val fileName = cancelled.voiceNoteFileName ?: return@withContext
+        val fileName = cancelled.queuedAttachmentFileName ?: return@withContext
         withContext(Dispatchers.IO) {
-            attachmentStore.queuedVoiceNote(fileName)?.delete()
+            attachmentStore.queuedAttachment(fileName)?.delete()
             if (cancelled.body.isNotEmpty()) attachmentStore.cached(cancelled.body)?.delete()
         }
     }
@@ -290,8 +309,8 @@ class AppContainer(application: Application) {
     suspend fun retryMessage(message: DirectMessage) {
         require(message.outgoing) { "Only outgoing messages can be retried." }
         recoverInterruptedSends.await()
-        if (message.voiceNoteFileName != null && message.body.isEmpty()) {
-            messageRepository.requeueVoiceNoteUpload(message.id)
+        if (message.queuedAttachmentFileName != null && message.body.isEmpty()) {
+            messageRepository.requeueAttachmentUpload(message.id)
             return
         }
         // Claim the existing row before sending so repeated taps cannot start two attempts.
@@ -313,8 +332,8 @@ class AppContainer(application: Application) {
     private suspend fun markStoredMessageSent(message: DirectMessage, encryption: MessageEncryption) {
         withContext(NonCancellable) {
             messageRepository.markSent(message.id, encryption)
-            message.voiceNoteFileName?.let { fileName ->
-                withContext(Dispatchers.IO) { attachmentStore.queuedVoiceNote(fileName)?.delete() }
+            message.queuedAttachmentFileName?.let { fileName ->
+                withContext(Dispatchers.IO) { attachmentStore.queuedAttachment(fileName)?.delete() }
             }
         }
     }
@@ -367,7 +386,7 @@ class AppContainer(application: Application) {
         withContext(Dispatchers.IO) {
             val account = accountStore.loadConfig()
             xmppClient.disconnect()
-            voiceUploadMutex.withLock {
+            attachmentUploadMutex.withLock {
                 account?.let { OmemoBootstrap.purgeLocalDevices(JidCreate.entityBareFrom(it.jid)) }
                 accountStore.clear()
                 database.clearAllTables()

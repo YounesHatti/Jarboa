@@ -18,19 +18,19 @@ interface MessageDao {
     suspend fun firstQueuedMessage(senderJid: String): MessageEntity?
 
     @Query("SELECT * FROM messages WHERE senderJid = :senderJid AND outgoing = 1 AND status = 'QUEUED' AND voiceNoteFileName IS NOT NULL AND body = '' ORDER BY rowid LIMIT 1")
-    fun observeNextVoiceNoteToUpload(senderJid: String): Flow<MessageEntity?>
+    fun observeNextAttachmentToUpload(senderJid: String): Flow<MessageEntity?>
 
     @Query("SELECT voiceNoteFileName FROM messages WHERE outgoing = 1 AND voiceNoteFileName IS NOT NULL AND status IN ('QUEUED', 'PENDING', 'FAILED')")
-    suspend fun queuedVoiceNoteFiles(): List<String>
+    suspend fun queuedAttachmentFiles(): List<String>
 
     @Query("UPDATE messages SET body = :body WHERE id = :id AND outgoing = 1 AND status = 'QUEUED' AND voiceNoteFileName IS NOT NULL AND body = ''")
-    suspend fun recordVoiceNoteUpload(id: String, body: String): Int
+    suspend fun recordAttachmentUpload(id: String, body: String): Int
 
     @Query("UPDATE messages SET status = 'FAILED' WHERE id = :id AND outgoing = 1 AND status = 'QUEUED' AND voiceNoteFileName IS NOT NULL AND body = ''")
-    suspend fun markVoiceNoteUploadFailed(id: String)
+    suspend fun markAttachmentUploadFailed(id: String)
 
     @Query("UPDATE messages SET status = 'QUEUED' WHERE id = :id AND outgoing = 1 AND status = 'FAILED' AND voiceNoteFileName IS NOT NULL AND body = ''")
-    suspend fun requeueVoiceNoteUpload(id: String)
+    suspend fun requeueAttachmentUpload(id: String)
 
     @Query("SELECT * FROM messages WHERE conversationJid = :jid ORDER BY timestamp DESC, rowid DESC LIMIT 1")
     suspend fun latestInConversation(jid: String): MessageEntity?

@@ -27,7 +27,7 @@ import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class AttachmentRuntimeTest {
-    @Test fun queuedVoiceNoteSurvivesReopeningAndAnInterruptedUpload() = runBlocking {
+    @Test fun queuedAttachmentSurvivesReopeningAndAnInterruptedUpload() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val certificate = HeldCertificate.Builder().commonName("localhost").addSubjectAlternativeName("localhost").build()
         val serverTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
@@ -51,19 +51,19 @@ class AttachmentRuntimeTest {
             val recording = store.createVoiceNoteFile()
             recording.writeTestAudio()
             val expected = recording.readBytes()
-            val fileName = store.storeQueuedVoiceNote(SelectedAttachment(recording, "Voice note", "m4a"))
+            val fileName = store.storeQueuedAttachment(SelectedAttachment(recording, "Voice note", "m4a"))
             val original = Room.databaseBuilder(context, JarboaDatabase::class.java, databaseName).build()
             val queued = try {
                 MessageRepository(original).prepareOutgoing(
-                    recipient, sender, body = "", queued = true, voiceNoteFileName = fileName,
+                    recipient, sender, body = "", queued = true, queuedAttachmentFileName = fileName,
                 )
             } finally { original.close() }
             val reopenedStore = AttachmentStore(storage, http)
             val reopened = Room.databaseBuilder(context, JarboaDatabase::class.java, databaseName).build()
             try {
                 val messages = MessageRepository(reopened)
-                reopenedStore.pruneQueuedVoiceNotes(messages.queuedVoiceNoteFiles())
-                assertArrayEquals(expected, reopenedStore.queuedVoiceNote(fileName)!!.readBytes())
+                reopenedStore.pruneQueuedAttachments(messages.queuedAttachmentFiles())
+                assertArrayEquals(expected, reopenedStore.queuedAttachment(fileName)!!.readBytes())
                 assertNull(messages.firstQueuedMessage(sender))
                 assertFalse(messages.claimQueuedMessage(queued.id))
 
@@ -75,7 +75,7 @@ class AttachmentRuntimeTest {
                     override fun dispatch(request: RecordedRequest): MockResponse = accepted
                 }
                 withTimeout(20_000) {
-                    uploadQueuedVoiceNote(
+                    uploadQueuedAttachment(
                         queued, messages, reopenedStore, canSend = { true },
                         requestSlot = { name, size ->
                             assertEquals(expected.size.toLong() + EncryptedAttachment.TAG_BYTES, size)

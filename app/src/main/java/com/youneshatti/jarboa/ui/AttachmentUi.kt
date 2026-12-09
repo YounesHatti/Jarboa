@@ -29,7 +29,10 @@ import com.youneshatti.jarboa.data.attachment.isAudioAttachmentExtension
 import com.youneshatti.jarboa.data.attachment.isImageAttachmentExtension
 import com.youneshatti.jarboa.domain.model.DirectMessage
 import com.youneshatti.jarboa.domain.model.MessageEncryption
+import com.youneshatti.jarboa.domain.model.MessageStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -71,7 +74,7 @@ internal fun AttachButton(jid: String, viewModel: MainViewModel, enabled: Boolea
 }
 
 @Composable
-internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canSend: Boolean, canQueueVoiceNote: Boolean) {
+internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canSend: Boolean, canQueue: Boolean) {
     val current by viewModel.attachmentDraft.collectAsStateWithLifecycle()
     val draft = current ?: return
     val isAudio = draft.selected?.let { isAudioAttachmentExtension(it.extension) } == true
@@ -100,18 +103,17 @@ internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canSend:
             Row {
                 TextButton(
                     onClick = viewModel::discardAttachment,
-                    enabled = !draft.recordedVoiceNote || !draft.working,
+                    enabled = !draft.queueOnSend || !draft.working,
                 ) {
                     Text(when {
-                        draft.recordedVoiceNote -> "Discard"
-                        draft.working -> "Cancel transfer"
+                        draft.working && !draft.queueOnSend -> "Cancel transfer"
                         isAudio -> "Discard"
                         else -> "Remove"
                     })
                 }
                 if (!draft.working && draft.selected != null) TextButton(
                     onClick = viewModel::sendAttachment,
-                    enabled = (if (draft.recordedVoiceNote) canQueueVoiceNote else canSend) && draft.jid == jid,
+                    enabled = (if (draft.queueOnSend) canQueue else canSend) && draft.jid == jid,
                 ) {
                     Text(when {
                         draft.needsRetry -> "Retry"
@@ -130,19 +132,36 @@ internal fun ColumnScope.AttachmentContent(
     viewModel: MainViewModel,
     onPhotoLongPress: (() -> Unit)? = null,
 ) {
-    val queuedVoiceNote = viewModel.queuedVoiceNote(message)
-    if (queuedVoiceNote != null) {
-        Box(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp)) {
-            VoiceNotePlayback(
-                queuedVoiceNote,
-                viewModel.voicePlayback,
-                onToggle = { viewModel.toggleVoicePlayback(message.conversationJid, queuedVoiceNote) },
-            )
+    val queuedAttachment = viewModel.queuedAttachment(message)
+    if (queuedAttachment != null) {
+        if (isImageAttachmentExtension(queuedAttachment.extension)) {
+            PhotoAttachment(queuedAttachment, contentDescription = "Queued photo")
+        } else {
+            Box(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp)) {
+                VoiceNotePlayback(
+                    queuedAttachment,
+                    viewModel.voicePlayback,
+                    onToggle = { viewModel.toggleVoicePlayback(message.conversationJid, queuedAttachment) },
+                )
+            }
+        }
+        if (message.status == MessageStatus.QUEUED) {
+            val messageUpload = remember(message.id, viewModel) {
+                viewModel.queuedUploadProgress.map { it?.takeIf { upload -> upload.messageId == message.id } }
+                    .distinctUntilChanged()
+            }
+            val progress by messageUpload.collectAsStateWithLifecycle(initialValue = null)
+            progress?.let { upload ->
+                Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 8.dp)) {
+                    Text(upload.status, style = MaterialTheme.typography.labelMedium)
+                    TransferProgress(upload.percent)
+                }
+            }
         }
         return
     }
-    if (message.voiceNoteFileName != null && message.body.isEmpty()) {
-        Text("Voice note unavailable", modifier = Modifier.padding(14.dp))
+    if (message.queuedAttachmentFileName != null && message.body.isEmpty()) {
+        Text("Attachment unavailable", modifier = Modifier.padding(14.dp))
         return
     }
     val attachment = remember(message.body) { EncryptedAttachment.parse(message.body) }
@@ -202,7 +221,12 @@ internal fun ColumnScope.AttachmentContent(
 }
 
 @Composable
-internal fun ColumnScope.PhotoAttachment(file: File, onSave: () -> Unit, onLongPress: (() -> Unit)? = null) {
+internal fun ColumnScope.PhotoAttachment(
+    file: File,
+    onSave: (() -> Unit)? = null,
+    onLongPress: (() -> Unit)? = null,
+    contentDescription: String = "Decrypted photo",
+) {
     val result by rememberPrivateImage(file, maxDimension = 640)
     val preview = result?.getOrNull()
     if (preview == null) {
@@ -211,7 +235,7 @@ internal fun ColumnScope.PhotoAttachment(file: File, onSave: () -> Unit, onLongP
                 if (result == null) "Loading photo…" else "Image preview unavailable",
                 style = MaterialTheme.typography.bodySmall,
             )
-            if (result != null) AttachmentAction("Save a copy", onSave)
+            if (result != null && onSave != null) AttachmentAction("Save a copy", onSave)
         }
         return
     }
@@ -221,7 +245,7 @@ internal fun ColumnScope.PhotoAttachment(file: File, onSave: () -> Unit, onLongP
     val ratio = (preview.width.toFloat() / preview.height).coerceIn(0.72f, 2.5f)
     Image(
         bitmap = preview,
-        contentDescription = "Decrypted photo",
+        contentDescription = contentDescription,
         modifier = Modifier
             .align(Alignment.CenterHorizontally)
             .sizeIn(maxWidth = 320.dp, maxHeight = 272.dp)
@@ -244,7 +268,7 @@ internal fun ColumnScope.PhotoAttachment(file: File, onSave: () -> Unit, onLongP
                 Column {
                     Image(
                         bitmap = fullImage?.getOrNull() ?: preview,
-                        contentDescription = "Decrypted photo",
+                        contentDescription = contentDescription,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         contentScale = ContentScale.Fit,
                     )
@@ -253,7 +277,7 @@ internal fun ColumnScope.PhotoAttachment(file: File, onSave: () -> Unit, onLongP
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         AttachmentAction("Close", close)
-                        AttachmentAction("Save a copy", onSave)
+                        if (onSave != null) AttachmentAction("Save a copy", onSave)
                     }
                 }
             }

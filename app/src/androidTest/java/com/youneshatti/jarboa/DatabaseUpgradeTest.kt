@@ -115,7 +115,7 @@ class DatabaseUpgradeTest {
             assertEquals("Existing message", message!!.body)
             assertEquals(MessageEncryption.LEGACY_PLAINTEXT, message.encryption)
             assertNull(message.reply)
-            assertNull(message.voiceNoteFileName)
+            assertNull(message.queuedAttachmentFileName)
             assertEquals("Bob", upgraded.conversationDao().find("bob@jarboa.test")!!.displayName)
             val reply = MessageReply("old-stanza", "alice@jarboa.test", "Existing message")
             upgraded.messageDao().upsert(
