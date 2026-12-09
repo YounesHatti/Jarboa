@@ -20,8 +20,11 @@ interface MessageDao {
     @Query("UPDATE messages SET status = 'SENT', encryption = :encryption WHERE id = :id AND status = 'PENDING'")
     suspend fun markSent(id: String, encryption: MessageEncryption)
 
-    @Query("UPDATE messages SET status = 'FAILED' WHERE id = :id AND status != 'DELIVERED'")
+    @Query("UPDATE messages SET status = 'FAILED' WHERE id = :id AND status = 'PENDING'")
     suspend fun markFailed(id: String)
+
+    @Query("UPDATE messages SET status = 'FAILED' WHERE outgoing = 1 AND status = 'PENDING'")
+    suspend fun markInterruptedSendsFailed()
 
     @Query("UPDATE messages SET status = 'PENDING' WHERE id = :id AND outgoing = 1 AND status = 'FAILED'")
     suspend fun markPendingForRetry(id: String): Int

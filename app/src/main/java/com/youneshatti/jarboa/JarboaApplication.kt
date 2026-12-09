@@ -21,7 +21,11 @@ import com.youneshatti.jarboa.notifications.JarboaNotifier
 import com.youneshatti.jarboa.settings.SettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -61,6 +65,9 @@ class AppContainer(application: Application) {
     val accountStore = SecureAccountStore(application)
     val settingsStore = SettingsStore(application)
     val messageRepository = MessageRepository(database)
+    private val recoverInterruptedSends = applicationScope.async {
+        messageRepository.markInterruptedSendsFailed()
+    }
     val attachmentStore = com.youneshatti.jarboa.data.attachment.AttachmentStore(application)
     val xmppClient = SmackXmppClient(omemoTrustStore, omemoDirectory)
     private val notifier = JarboaNotifier(application, settingsStore)
@@ -138,13 +145,16 @@ class AppContainer(application: Application) {
         }
     }
 
-    suspend fun sendMessage(recipientJid: String, body: String, replyTo: DirectMessage? = null) {
+    suspend fun sendMessage(
+        recipientJid: String,
+        body: String,
+        replyTo: DirectMessage? = null,
+        onStored: () -> Unit,
+    ) {
+        recoverInterruptedSends.await()
         val senderJid = when (val current = xmppClient.connectionState.value) {
             is XmppConnectionState.Connected -> current.boundJid
-            else -> accountStore.load()?.let { stored ->
-                stored.password.fill('\u0000')
-                stored.config.jid
-            } ?: error("No signed-in account.")
+            else -> accountStore.loadConfig()?.jid ?: error("No signed-in account.")
         }
         val reply = replyTo?.let { target ->
             require(target.conversationJid == recipientJid && target.canReplyTo) {
@@ -152,24 +162,30 @@ class AppContainer(application: Application) {
             }
             MessageReply(requireNotNull(target.replyReferenceId), target.senderJid, replyQuote(target.body))
         }
-        val local = messageRepository.prepareOutgoing(recipientJid, senderJid, body, reply)
-        try {
-            val result = xmppClient.sendDirectMessage(recipientJid, local.body, local.id, local.reply)
-            messageRepository.markSent(local.id, result.encryption)
-        } catch (error: Throwable) {
-            messageRepository.markFailed(local.id)
-            throw error
+        // Transfer ownership of the draft only after the transaction commits, even if the
+        // activity closes or sign-out cancels the send during that transaction.
+        currentCoroutineContext().ensureActive()
+        val local = withContext(NonCancellable) {
+            messageRepository.prepareOutgoing(recipientJid, senderJid, body, reply).also { onStored() }
         }
+        sendStoredMessage(local)
     }
 
     suspend fun retryMessage(message: DirectMessage) {
         require(message.outgoing) { "Only outgoing messages can be retried." }
-        if (!messageRepository.markPendingForRetry(message.id)) return
+        recoverInterruptedSends.await()
+        // Claim the existing row before sending so repeated taps cannot start two attempts.
+        currentCoroutineContext().ensureActive()
+        val claimed = withContext(NonCancellable) { messageRepository.markPendingForRetry(message.id) }
+        if (claimed) sendStoredMessage(message)
+    }
+
+    private suspend fun sendStoredMessage(message: DirectMessage) {
         try {
             val result = xmppClient.sendDirectMessage(message.conversationJid, message.body, message.id, message.reply)
-            messageRepository.markSent(message.id, result.encryption)
+            withContext(NonCancellable) { messageRepository.markSent(message.id, result.encryption) }
         } catch (error: Throwable) {
-            messageRepository.markFailed(message.id)
+            withContext(NonCancellable) { messageRepository.markFailed(message.id) }
             throw error
         }
     }

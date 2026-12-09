@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.youneshatti.jarboa.BuildConfig
 import com.youneshatti.jarboa.MainViewModel
+import com.youneshatti.jarboa.ComposerDraft
 import com.youneshatti.jarboa.R
 import com.youneshatti.jarboa.data.message.replyQuote
 import com.youneshatti.jarboa.domain.model.Conversation
@@ -272,6 +273,7 @@ private fun HomeScreen(viewModel: MainViewModel, busy: Boolean) {
                 jid = jid,
                 viewModel = viewModel,
                 connectionState = connectionState,
+                busy = busy,
             )
         }
         return
@@ -481,36 +483,38 @@ private fun ConversationScreen(
     jid: String,
     viewModel: MainViewModel,
     connectionState: XmppConnectionState,
+    busy: Boolean,
 ) {
     val messageFlow = remember(viewModel, jid) { viewModel.messages(jid) }
     val messages by messageFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val contactSecurity by viewModel.contactSecurity.collectAsStateWithLifecycle()
+    val omemoState by viewModel.omemoState.collectAsStateWithLifecycle()
+    val composerDrafts by viewModel.composerDrafts.collectAsStateWithLifecycle()
+    val draft = composerDrafts[jid] ?: ComposerDraft()
+    val replyToId = draft.replyToId
     val attachmentDraft by viewModel.attachmentDraft.collectAsStateWithLifecycle()
     val voiceRecording by viewModel.voiceRecording.collectAsStateWithLifecycle()
     val recordingForChat = voiceRecording?.takeIf { it.jid == jid }
     val listState = rememberLazyListState()
-    var draft by rememberSaveable(jid) { mutableStateOf("") }
-    var replyToId by rememberSaveable(jid) { mutableStateOf<String?>(null) }
     var jumpToId by remember(jid) { mutableStateOf<String?>(null) }
     var showSecurityDetails by rememberSaveable(jid) { mutableStateOf(false) }
     var keepAtLatest by rememberSaveable(jid) { mutableStateOf(true) }
     var previousMessageCount by rememberSaveable(jid) { mutableStateOf(0) }
     var automaticScroll by remember { mutableStateOf(false) }
     val security = contactSecurity?.takeIf { it.jid == jid } ?: OmemoContactSecurity.checking(jid)
-    val canSend = security.canSend && connectionState is XmppConnectionState.Connected
+    val canSend = !busy && security.canSend && connectionState is XmppConnectionState.Connected &&
+        omemoState.status == OmemoSessionStatus.READY
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
     val replyTargets = remember(messages) { messages.filter(DirectMessage::canReplyTo).groupBy(DirectMessage::replyReferenceId) }
     val replyingTo = replyToId?.let { id -> messages.firstOrNull { it.id == id && it.canReplyTo } }
-    val canSendDraft = canSend && draft.isNotBlank() && (replyToId == null || replyingTo != null)
+    val canSendDraft = canSend && !draft.saving && draft.text.isNotBlank() && (replyToId == null || replyingTo != null)
 
     fun sendDraft() {
         if (!canSendDraft) return
-        viewModel.sendMessage(jid, draft, replyingTo)
-        draft = ""
-        replyToId = null
+        viewModel.sendMessage(jid, replyingTo)
     }
 
     BackHandler(onBack = viewModel::closeConversation)
@@ -588,8 +592,8 @@ private fun ConversationScreen(
                     VoiceRecordingBar(recordingForChat, viewModel::finishVoiceNote, Modifier.navigationBarsPadding())
                     return@Column
                 }
-                val canAttach = canSend && replyToId == null && voiceRecording == null
-                AttachmentDraftCard(jid, viewModel, canAttach)
+                val canAttach = !busy && replyToId == null && voiceRecording == null
+                AttachmentDraftCard(jid, viewModel, canAttach && canSend)
                 if (replyToId != null) {
                     Row(
                         Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp),
@@ -600,10 +604,20 @@ private fun ConversationScreen(
                             quote = replyingTo?.let { replyQuote(it.body) } ?: "Original message unavailable",
                             modifier = Modifier.weight(1f),
                         )
-                        IconButton(onClick = { replyToId = null }) {
+                        IconButton(
+                            enabled = !busy && !draft.saving,
+                            onClick = { viewModel.editComposerDraft(jid) { it.copy(replyToId = null) } },
+                        ) {
                             Icon(Icons.Default.Close, contentDescription = "Cancel reply")
                         }
                     }
+                }
+                if (draft.needsRetry) {
+                    Text(
+                        "Couldn’t save the message. Your draft is still here.",
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth()
@@ -613,20 +627,23 @@ private fun ConversationScreen(
                 ) {
                     AttachButton(jid, viewModel, canAttach)
                     OutlinedTextField(
-                        value = draft,
+                        value = draft.text,
                         textStyle = MaterialTheme.typography.bodyLarge.forChatContent(),
-                        onValueChange = { draft = it.take(4096) },
+                        onValueChange = { text ->
+                            viewModel.editComposerDraft(jid) { it.copy(text = text.take(4096), needsRetry = false) }
+                        },
                         modifier = Modifier.weight(1f).focusRequester(focusRequester),
-                        enabled = canSend,
-                        placeholder = { Text(if (security.canSend) "Message" else "Waiting for OMEMO") },
+                        enabled = !busy,
+                        readOnly = draft.saving,
+                        placeholder = { Text("Message") },
                         maxLines = 4,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { sendDraft() }),
                     )
                     Spacer(Modifier.width(10.dp))
-                    if (draft.isEmpty() && replyToId == null) {
+                    if (draft.text.isEmpty() && replyToId == null) {
                         VoiceRecordButton(
-                            enabled = voiceRecording == null && attachmentDraft == null,
+                            enabled = !busy && voiceRecording == null && attachmentDraft == null,
                             onStart = {
                                 focus.clearFocus()
                                 keyboard?.hide()
@@ -639,7 +656,7 @@ private fun ConversationScreen(
                             onClick = ::sendDraft,
                             enabled = canSendDraft,
                             modifier = Modifier.height(56.dp),
-                        ) { Text("Send") }
+                        ) { Text(if (draft.needsRetry) "Retry" else "Send") }
                     }
                 }
             }
@@ -649,6 +666,7 @@ private fun ConversationScreen(
         Column(modifier = Modifier.padding(padding).fillMaxSize()) {
             OmemoSecurityBanner(
                 security = security,
+                connected = connectionState is XmppConnectionState.Connected,
                 onClick = { showSecurityDetails = true },
             )
             if (messages.isEmpty()) {
@@ -675,13 +693,11 @@ private fun ConversationScreen(
                             original = original,
                             highlighted = jumpToId == message.id,
                             onJump = { jumpToId = it },
-                            onReply = if (recordingForChat == null) {
+                            onReply = if (recordingForChat == null && !busy && !draft.saving) {
                                 {
-                                    replyToId = message.id
-                                    if (canSend) {
-                                        focusRequester.requestFocus()
-                                        keyboard?.show()
-                                    }
+                                    viewModel.editComposerDraft(jid) { it.copy(replyToId = message.id) }
+                                    focusRequester.requestFocus()
+                                    keyboard?.show()
                                 }
                             } else null,
                             viewModel = viewModel,
@@ -705,8 +721,10 @@ private fun ConversationScreen(
 }
 
 @Composable
-private fun OmemoSecurityBanner(security: OmemoContactSecurity, onClick: () -> Unit) {
+private fun OmemoSecurityBanner(security: OmemoContactSecurity, connected: Boolean, onClick: () -> Unit) {
     val (label, colors) = when {
+        !connected ->
+            "DISCONNECTED · SENDING PAUSED" to (Color(0xFF2A2418) to Color(0xFFFFE0A3))
         security.status == OmemoContactStatus.CHECKING ->
             "OMEMO · CHECKING DEVICES" to (Color(0xFF1E1E1E) to Color.White)
         security.hasChangedIdentity ->
@@ -842,8 +860,10 @@ private fun MessageBubble(
                             modifier = Modifier.align(Alignment.End).then(statusPadding),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(message.encryption.label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.width(7.dp))
+                            if (message.status != MessageStatus.PENDING && message.status != MessageStatus.FAILED) {
+                                Text(message.encryption.label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.width(7.dp))
+                            }
                             Text(formatMessageTime(message.timestamp), style = MaterialTheme.typography.labelSmall)
                             if (message.outgoing) {
                                 Spacer(Modifier.width(7.dp))
@@ -860,7 +880,7 @@ private fun MessageBubble(
                                 onClick = { onRetry(message) },
                                 enabled = canRetry,
                                 modifier = Modifier.align(Alignment.End),
-                            ) { Text("Try again", color = Color(0xFFB3261E)) }
+                            ) { Text("Retry", color = if (canRetry) Color(0xFFB3261E) else Color.DarkGray) }
                         }
                     }
                 }
@@ -877,7 +897,7 @@ private val MessageStatus.label: String
         MessageStatus.PENDING -> "SENDING…"
         MessageStatus.SENT -> "SENT"
         MessageStatus.DELIVERED -> "DELIVERED"
-        MessageStatus.FAILED -> "NOT SENT"
+        MessageStatus.FAILED -> "SEND FAILED"
     }
 
 private val MessageEncryption.label: String

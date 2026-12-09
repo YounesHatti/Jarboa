@@ -13,7 +13,7 @@ class AttachmentSendFailureTest {
         }
         assertEquals(AttachmentSendStage.entries.size, reports.toSet().size)
         assertTrue(reports.none { "secret" in it || "https:" in it })
-        assertTrue(reports.all { "Nothing was sent in plaintext" in it })
+        assertTrue(reports.all { "Your draft is still here." in it })
     }
 
     @Test fun networkFailuresHaveSafeUsefulCategories() {

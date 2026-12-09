@@ -112,6 +112,8 @@ class MessageRepository(private val database: JarboaDatabase) {
 
     suspend fun markFailed(id: String) = database.messageDao().markFailed(id)
 
+    suspend fun markInterruptedSendsFailed() = database.messageDao().markInterruptedSendsFailed()
+
     suspend fun markPendingForRetry(id: String): Boolean =
         database.messageDao().markPendingForRetry(id) == 1
 
