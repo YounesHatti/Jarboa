@@ -7,7 +7,9 @@ import com.youneshatti.jarboa.data.message.MessageRepository
 import com.youneshatti.jarboa.data.message.replyQuote
 import com.youneshatti.jarboa.data.security.OmemoTrustStore
 import com.youneshatti.jarboa.data.security.SecureAccountStore
+import com.youneshatti.jarboa.data.xmpp.FALLBACK_NAMESPACE
 import com.youneshatti.jarboa.data.xmpp.OmemoBootstrap
+import com.youneshatti.jarboa.data.xmpp.ReplyFallbackProvider
 import com.youneshatti.jarboa.data.xmpp.SmackXmppClient
 import com.youneshatti.jarboa.data.xmpp.XmppEvent
 import com.youneshatti.jarboa.domain.model.AccountConfig
@@ -26,6 +28,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.jivesoftware.smack.android.AndroidSmackInitializer
+import org.jivesoftware.smack.provider.ProviderManager
 import org.jxmpp.jid.impl.JidCreate
 import java.io.File
 
@@ -36,6 +39,7 @@ class JarboaApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         AndroidSmackInitializer.initialize(this)
+        ProviderManager.addExtensionProvider("fallback", FALLBACK_NAMESPACE, ReplyFallbackProvider())
         container = AppContainer(this)
     }
 }

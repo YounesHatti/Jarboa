@@ -6,11 +6,32 @@ import com.youneshatti.jarboa.domain.model.isReplyReferenceId
 import org.jivesoftware.smack.packet.MessageBuilder
 import org.jivesoftware.smack.packet.StandardExtensionElement
 import org.jivesoftware.smack.packet.Stanza
+import org.jivesoftware.smack.packet.XmlEnvironment
+import org.jivesoftware.smack.parsing.StandardExtensionElementProvider
+import org.jivesoftware.smack.provider.ExtensionElementProvider
+import org.jivesoftware.smack.util.XmlStringBuilder
+import org.jivesoftware.smack.xml.XmlPullParser
+import org.jivesoftware.smackx.fallback_indication.element.FallbackIndicationElement
 import org.jivesoftware.smackx.sid.element.OriginIdElement
 import org.jxmpp.jid.impl.JidCreate
 
 internal const val REPLY_NAMESPACE = "urn:xmpp:reply:0"
 internal const val FALLBACK_NAMESPACE = "urn:xmpp:fallback:0"
+
+private class ReplyFallback(val element: StandardExtensionElement) : FallbackIndicationElement() {
+    override fun toXML(xmlEnvironment: XmlEnvironment?): XmlStringBuilder = element.toXML(xmlEnvironment)
+}
+
+// Smack 4.4's provider treats fallback as an empty marker. Keep the XML while returning
+// a compatible element for Smack's existing FallbackIndicationManager.
+internal class ReplyFallbackProvider : ExtensionElementProvider<FallbackIndicationElement>() {
+    override fun parse(
+        parser: XmlPullParser,
+        initialDepth: Int,
+        xmlEnvironment: XmlEnvironment,
+    ): FallbackIndicationElement =
+        ReplyFallback(StandardExtensionElementProvider.INSTANCE.parse(parser, initialDepth, xmlEnvironment))
+}
 
 /** Legacy OMEMO encrypts the body. Keep the human-readable quote inside that body. */
 internal fun replyFallbackPrefix(reply: MessageReply?): String =
@@ -27,10 +48,9 @@ internal fun MessageBuilder.addReplyExtensions(reply: MessageReply, fallbackPref
             .addAttribute("start", "0")
             .addAttribute("end", fallbackPrefix.codePointCount(0, fallbackPrefix.length).toString())
             .build()
-        addExtension(StandardExtensionElement.builder("fallback", FALLBACK_NAMESPACE)
-            .addAttribute("for", REPLY_NAMESPACE)
-            .addElement(range)
-            .build())
+        val fallback = StandardExtensionElement.builder("fallback", FALLBACK_NAMESPACE)
+            .addAttribute("for", REPLY_NAMESPACE).addElement(range).build()
+        addExtension(ReplyFallback(fallback))
     }
 }
 
@@ -51,7 +71,8 @@ internal fun Stanza.readReply(body: String, peerJid: String, ownJid: String?): D
     }
     val reply = MessageReply(targetId, sender, quote = null)
     val fallback = getExtensions("fallback", FALLBACK_NAMESPACE)
-        .filterIsInstance<StandardExtensionElement>()
+        .filterIsInstance<ReplyFallback>()
+        .map(ReplyFallback::element)
         .singleOrNull { it.getAttributeValue("for") == REPLY_NAMESPACE }
     val range = fallback?.getElements("body", FALLBACK_NAMESPACE)?.singleOrNull()
         ?: return DecodedReply(body, reply)
