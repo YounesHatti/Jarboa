@@ -3,15 +3,27 @@ package com.youneshatti.jarboa
 import android.content.Intent
 import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.createFontFamilyResolver
@@ -26,6 +38,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.youneshatti.jarboa.notifications.JarboaNotifier
 import com.youneshatti.jarboa.ui.PhotoAttachment
+import com.youneshatti.jarboa.ui.ReplyableMessage
 import com.youneshatti.jarboa.ui.forChatContent
 import com.youneshatti.jarboa.ui.theme.JarboaTheme
 import org.junit.Assert.*
@@ -41,6 +54,44 @@ class ChatPresentationTest {
     @get:Rule val compose = createComposeRule()
 
     @Test
+    fun swipeAndLongPressReplyWithoutTakingOverVerticalScrolling() {
+        var replies = 0
+        lateinit var listState: LazyListState
+        compose.setContent {
+            JarboaTheme {
+                listState = rememberLazyListState()
+                LazyColumn(Modifier.height(240.dp), state = listState) {
+                    item {
+                        ReplyableMessage(onReply = { replies++ }) {
+                            Text("Original message", Modifier.width(220.dp).height(96.dp))
+                        }
+                    }
+                    items(10) { Text("Older message $it", Modifier.height(64.dp)) }
+                }
+            }
+        }
+
+        val bubble = compose.onNodeWithText("Original message")
+        bubble.performTouchInput {
+            swipe(Offset(width * 0.25f, centerY), Offset(width * 0.35f, centerY))
+        }
+        bubble.performTouchInput { swipeLeft() }
+        compose.runOnIdle { assertEquals(0, replies) }
+
+        bubble.performTouchInput { swipeRight() }
+        compose.runOnIdle { assertEquals(1, replies) }
+        bubble.performTouchInput { longClick() }
+        compose.onNodeWithText("Reply").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(2, replies) }
+
+        bubble.performTouchInput { swipeUp() }
+        compose.runOnIdle {
+            assertTrue(listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
+            assertEquals(2, replies)
+        }
+    }
+
+    @Test
     fun portraitPhotoUsesCompactPreviewAndOpensViewerWithSaveAction() {
         val file = File.createTempFile("portrait-fixture-", ".png", context.cacheDir)
         try {
@@ -53,10 +104,15 @@ class ChatPresentationTest {
             }
 
             var requestedSave = false
+            var requestedReply = false
             compose.setContent {
                 JarboaTheme {
                     Column(Modifier.width(300.dp)) {
-                        PhotoAttachment(file, onSave = { requestedSave = true })
+                        ReplyableMessage(onReply = { requestedReply = true }) { onLongPress ->
+                            Column {
+                                PhotoAttachment(file, onSave = { requestedSave = true }, onLongPress = onLongPress)
+                            }
+                        }
                     }
                 }
             }
@@ -69,6 +125,9 @@ class ChatPresentationTest {
             assertEquals(0.75f, previewSize.width.value / previewSize.height.value, 0.01f)
             compose.onNodeWithText("Save a copy").assertDoesNotExist()
 
+            preview.performTouchInput { longClick() }
+            compose.onNodeWithText("Reply").assertIsDisplayed().performClick()
+            compose.runOnIdle { assertTrue(requestedReply) }
             preview.performClick()
             compose.onNodeWithText("Save a copy").assertIsDisplayed().performClick()
             compose.runOnIdle { assertTrue(requestedSave) }

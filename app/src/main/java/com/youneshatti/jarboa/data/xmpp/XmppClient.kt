@@ -2,6 +2,7 @@ package com.youneshatti.jarboa.data.xmpp
 
 import com.youneshatti.jarboa.domain.model.AccountConfig
 import com.youneshatti.jarboa.domain.model.MessageEncryption
+import com.youneshatti.jarboa.domain.model.MessageReply
 import com.youneshatti.jarboa.domain.model.OmemoContactSecurity
 import com.youneshatti.jarboa.domain.model.OmemoSendResult
 import com.youneshatti.jarboa.domain.model.OmemoSessionState
@@ -22,6 +23,7 @@ interface XmppClient {
     suspend fun retryEncryption(): Boolean
     suspend fun addContact(contactJid: String)
     suspend fun sendDirectMessage(recipientJid: String, body: String, stanzaId: String): OmemoSendResult
+    suspend fun sendDirectMessage(recipientJid: String, body: String, stanzaId: String, reply: MessageReply?): OmemoSendResult
     suspend fun loadContactSecurity(recipientJid: String): OmemoContactSecurity
     suspend fun setDeviceTrust(
         recipientJid: String,
@@ -40,6 +42,8 @@ sealed interface XmppEvent {
         val encryption: MessageEncryption,
         val senderDeviceId: Int? = null,
         val senderFingerprint: String? = null,
+        val originId: String? = null,
+        val reply: MessageReply? = null,
     ) : XmppEvent
 
     data class DeliveryReceipt(val stanzaId: String) : XmppEvent

@@ -8,7 +8,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [ConversationEntity::class, MessageEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 @TypeConverters(DatabaseConverters::class)
@@ -24,6 +24,15 @@ abstract class JarboaDatabase : RoomDatabase() {
                 )
                 database.execSQL("ALTER TABLE messages ADD COLUMN senderDeviceId INTEGER")
                 database.execSQL("ALTER TABLE messages ADD COLUMN senderFingerprint TEXT")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE messages ADD COLUMN originId TEXT")
+                database.execSQL("ALTER TABLE messages ADD COLUMN reply_targetId TEXT")
+                database.execSQL("ALTER TABLE messages ADD COLUMN reply_senderJid TEXT")
+                database.execSQL("ALTER TABLE messages ADD COLUMN reply_quote TEXT")
             }
         }
     }

@@ -11,7 +11,16 @@ data class DirectMessage(
     val encryption: MessageEncryption,
     val senderDeviceId: Int? = null,
     val senderFingerprint: String? = null,
-)
+    val stanzaId: String? = null,
+    val originId: String? = null,
+    val reply: MessageReply? = null,
+) {
+    val replyReferenceId: String?
+        get() = originId?.takeIf(::isReplyReferenceId) ?: stanzaId?.takeIf(::isReplyReferenceId)
+
+    val canReplyTo: Boolean
+        get() = replyReferenceId != null && (!outgoing || status == MessageStatus.SENT || status == MessageStatus.DELIVERED)
+}
 
 enum class MessageStatus {
     PENDING,

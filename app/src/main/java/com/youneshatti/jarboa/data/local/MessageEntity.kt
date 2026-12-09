@@ -1,10 +1,12 @@
 package com.youneshatti.jarboa.data.local
 
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.youneshatti.jarboa.domain.model.MessageEncryption
+import com.youneshatti.jarboa.domain.model.MessageReply
 import com.youneshatti.jarboa.domain.model.MessageStatus
 
 @Entity(
@@ -34,4 +36,6 @@ data class MessageEntity(
     val encryption: MessageEncryption,
     val senderDeviceId: Int? = null,
     val senderFingerprint: String? = null,
+    val originId: String? = null,
+    @Embedded(prefix = "reply_") val reply: MessageReply? = null,
 )

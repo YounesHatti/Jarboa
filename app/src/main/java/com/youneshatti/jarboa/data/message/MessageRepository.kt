@@ -7,6 +7,7 @@ import com.youneshatti.jarboa.data.local.MessageEntity
 import com.youneshatti.jarboa.domain.model.Conversation
 import com.youneshatti.jarboa.domain.model.DirectMessage
 import com.youneshatti.jarboa.domain.model.MessageEncryption
+import com.youneshatti.jarboa.domain.model.MessageReply
 import com.youneshatti.jarboa.domain.model.MessageStatus
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -23,7 +24,12 @@ class MessageRepository(private val database: JarboaDatabase) {
 
     suspend fun hasConversation(jid: String): Boolean = database.conversationDao().find(jid) != null
 
-    suspend fun prepareOutgoing(recipientJid: String, senderJid: String, body: String): DirectMessage {
+    suspend fun prepareOutgoing(
+        recipientJid: String,
+        senderJid: String,
+        body: String,
+        reply: MessageReply? = null,
+    ): DirectMessage {
         val timestamp = System.currentTimeMillis()
         val message = MessageEntity(
             id = UUID.randomUUID().toString(),
@@ -35,6 +41,7 @@ class MessageRepository(private val database: JarboaDatabase) {
             outgoing = true,
             status = MessageStatus.PENDING,
             encryption = MessageEncryption.OMEMO_UNVERIFIED,
+            reply = reply,
         )
         val messageWithStanzaId = message.copy(stanzaId = message.id)
         database.withTransaction {
@@ -61,6 +68,8 @@ class MessageRepository(private val database: JarboaDatabase) {
         encryption: MessageEncryption,
         senderDeviceId: Int?,
         senderFingerprint: String?,
+        originId: String? = null,
+        reply: MessageReply? = null,
     ): Boolean {
         val message = MessageEntity(
             id = stanzaId ?: UUID.randomUUID().toString(),
@@ -74,6 +83,8 @@ class MessageRepository(private val database: JarboaDatabase) {
             encryption = encryption,
             senderDeviceId = senderDeviceId,
             senderFingerprint = senderFingerprint,
+            originId = originId,
+            reply = reply,
         )
         return database.withTransaction {
             stanzaId?.let { id ->
@@ -132,4 +143,7 @@ private fun MessageEntity.toDomain() = DirectMessage(
     encryption = encryption,
     senderDeviceId = senderDeviceId,
     senderFingerprint = senderFingerprint,
+    stanzaId = stanzaId,
+    originId = originId,
+    reply = reply,
 )

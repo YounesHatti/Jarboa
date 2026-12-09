@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.youneshatti.jarboa.data.local.JarboaDatabase
 import com.youneshatti.jarboa.domain.model.MessageEncryption
+import com.youneshatti.jarboa.domain.model.MessageReply
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -31,13 +32,22 @@ class DatabaseUpgradeTest {
             old.version = 1
         }
         val upgraded = Room.databaseBuilder(context, JarboaDatabase::class.java, name)
-            .addMigrations(JarboaDatabase.MIGRATION_1_2).build()
+            .addMigrations(JarboaDatabase.MIGRATION_1_2, JarboaDatabase.MIGRATION_2_3).build()
         try {
             val message = upgraded.messageDao().findByStanzaId("old-stanza")
             assertNotNull(message)
             assertEquals("Existing message", message!!.body)
             assertEquals(MessageEncryption.LEGACY_PLAINTEXT, message.encryption)
+            assertNull(message.reply)
             assertEquals("Bob", upgraded.conversationDao().find("bob@jarboa.test")!!.displayName)
+            val reply = MessageReply("old-stanza", "alice@jarboa.test", "Existing message")
+            upgraded.messageDao().upsert(
+                message.copy(id = "reply-id", stanzaId = "reply-stanza", body = "A reply", reply = reply),
+            )
+            val stored = upgraded.messageDao().findByStanzaId("reply-stanza")
+            assertEquals("A reply", stored?.body)
+            assertEquals(reply, stored?.reply)
+            assertEquals("Existing message", upgraded.messageDao().findByStanzaId("old-stanza")?.body)
         } finally {
             upgraded.close()
             context.deleteDatabase(name)

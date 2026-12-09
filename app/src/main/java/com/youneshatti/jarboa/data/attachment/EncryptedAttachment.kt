@@ -18,6 +18,7 @@ class EncryptedAttachment private constructor(
     val extension: String get() = URI(downloadUrl).path.substringAfterLast('.', "")
         .lowercase().takeIf { it.matches(Regex("[a-z0-9]{1,10}")) } ?: "bin"
     val fileName: String get() = "attachment.$extension"
+    val isImage: Boolean get() = isImageAttachmentExtension(extension)
 
     // Deliberately exclude URL/key material from diagnostics and generated data-class methods.
     override fun toString() = "EncryptedAttachment"
@@ -64,6 +65,10 @@ class EncryptedAttachment private constructor(
 internal fun ByteArray.hex(): String = joinToString("") { "%02x".format(it.toInt() and 255) }
 
 fun attachmentPreview(body: String): String = if (body.startsWith("aesgcm:", ignoreCase = true)) "Encrypted attachment" else body
+
+private val imageExtensions = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "avif")
+
+internal fun isImageAttachmentExtension(extension: String): Boolean = extension in imageExtensions
 
 /** Decryption output must remain private and temporary until doFinal verifies the tag. */
 internal fun cryptAttachment(
