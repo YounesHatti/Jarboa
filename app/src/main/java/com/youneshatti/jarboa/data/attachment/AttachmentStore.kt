@@ -6,6 +6,7 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -23,6 +24,7 @@ data class SelectedAttachment(val file: File, val name: String, val extension: S
 class AttachmentStore internal constructor(private val context: Context, private val http: AttachmentHttp = AttachmentHttp()) {
     private val root = File(context.noBackupFilesDir, "attachments").apply { mkdirs() }
     private val staged = File(root, "staged").apply { mkdirs() }
+    private val queuedVoiceNotes = File(root, "queued-voice-notes").apply { mkdirs() }
     private val downloaded = File(root, "downloaded").apply { mkdirs() }
     private val transferMutex = Mutex()
 
@@ -33,6 +35,27 @@ class AttachmentStore internal constructor(private val context: Context, private
     }
 
     internal fun createVoiceNoteFile(): File = File.createTempFile("voice-", ".m4a", staged)
+
+    internal suspend fun storeQueuedVoiceNote(selected: SelectedAttachment): String = withContext(Dispatchers.IO) {
+        require(selected.file.parentFile == staged && selected.extension == "m4a" &&
+            selected.file.isFile && selected.size in 1L..EncryptedAttachment.MAX_BYTES)
+        val destination = File(queuedVoiceNotes, "${UUID.randomUUID()}.m4a")
+        try {
+            selected.file.copyTo(destination)
+            destination.name
+        } catch (failure: Throwable) {
+            destination.delete()
+            throw failure
+        }
+    }
+
+    internal fun queuedVoiceNote(fileName: String): File? =
+        fileName.takeIf { it.matches(Regex("[0-9a-f-]{36}\\.m4a")) }
+            ?.let { File(queuedVoiceNotes, it).takeIf(File::isFile) }
+
+    internal suspend fun pruneQueuedVoiceNotes(keep: Set<String>) = withContext(Dispatchers.IO) {
+        queuedVoiceNotes.listFiles()?.filter { it.name !in keep }?.forEach { it.delete() }
+    }
 
     suspend fun select(uri: Uri, photo: Boolean): SelectedAttachment = withContext(Dispatchers.IO) {
         require(uri.scheme == "content") { "Select an attachment with the Android picker." }
@@ -92,6 +115,7 @@ class AttachmentStore internal constructor(private val context: Context, private
     suspend fun upload(
         selected: SelectedAttachment,
         requestSlot: suspend (String, Long) -> UploadSlot,
+        recordUpload: (suspend (String) -> Boolean)? = null,
         progress: (String, Int?) -> Unit,
     ): String = withContext(Dispatchers.IO) {
         transferMutex.withLock {
@@ -109,13 +133,22 @@ class AttachmentStore internal constructor(private val context: Context, private
                 } }
                 progress("Uploading", null)
                 http.upload(slot, encrypted) { if (coroutine.isActive) progress("Uploading", it) }
-                coroutine.ensureActive()
-                progress("Storing", null)
-                cacheFile(attachment.body).also { destination ->
-                    makeRoom(selected.size)
-                    selected.file.copyTo(destination, overwrite = true)
+                val body = attachment.body
+                if (recordUpload == null) {
+                    coroutine.ensureActive()
+                    progress("Storing", null)
+                    cacheUpload(selected, body)
+                } else {
+                    // A completed PUT must survive a reconnect or the queue moving to its next item.
+                    withContext(NonCancellable) {
+                        try {
+                            cacheUpload(selected, body)
+                        } finally {
+                            if (!recordUpload(body)) cacheFile(body).delete()
+                        }
+                    }
                 }
-                attachment.body
+                body
             } finally { encrypted.delete() }
         }
     }
@@ -162,6 +195,17 @@ class AttachmentStore internal constructor(private val context: Context, private
     private fun cacheFile(body: String) = File(downloaded,
         MessageDigest.getInstance("SHA-256").digest(body.toByteArray(Charsets.UTF_8)).hex())
 
+    private fun cacheUpload(selected: SelectedAttachment, body: String) {
+        val temporary = File.createTempFile("uploaded-", ".part", downloaded)
+        try {
+            makeRoom(selected.size)
+            selected.file.copyTo(temporary, overwrite = true)
+            check(temporary.renameTo(cacheFile(body))) { "The attachment could not be stored." }
+        } finally {
+            temporary.delete()
+        }
+    }
+
     private fun makeRoom(size: Long) {
         val files = downloaded.listFiles()?.filter { !it.name.endsWith(".part") }?.sortedBy { it.lastModified() }.orEmpty()
         var total = files.sumOf { it.length() }
@@ -175,6 +219,7 @@ class AttachmentStore internal constructor(private val context: Context, private
     suspend fun clear() = withContext(Dispatchers.IO) {
         transferMutex.withLock {
             staged.listFiles()?.forEach { check(it.delete()) }
+            queuedVoiceNotes.listFiles()?.forEach { check(it.delete()) }
             downloaded.listFiles()?.forEach { check(it.delete()) }
         }
     }

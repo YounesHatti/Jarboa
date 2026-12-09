@@ -11,11 +11,26 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE conversationJid = :jid ORDER BY timestamp ASC, rowid ASC")
     fun observeForConversation(jid: String): Flow<List<MessageEntity>>
 
-    @Query("SELECT EXISTS(SELECT 1 FROM messages WHERE outgoing = 1 AND status = 'QUEUED')")
+    @Query("SELECT EXISTS(SELECT 1 FROM messages WHERE outgoing = 1 AND status = 'QUEUED' AND (voiceNoteFileName IS NULL OR body != ''))")
     fun observeQueuedMessagesAvailable(): Flow<Boolean>
 
-    @Query("SELECT * FROM messages WHERE senderJid = :senderJid AND outgoing = 1 AND status = 'QUEUED' ORDER BY rowid LIMIT 1")
+    @Query("SELECT * FROM messages WHERE senderJid = :senderJid AND outgoing = 1 AND status = 'QUEUED' AND (voiceNoteFileName IS NULL OR body != '') ORDER BY rowid LIMIT 1")
     suspend fun firstQueuedMessage(senderJid: String): MessageEntity?
+
+    @Query("SELECT * FROM messages WHERE senderJid = :senderJid AND outgoing = 1 AND status = 'QUEUED' AND voiceNoteFileName IS NOT NULL AND body = '' ORDER BY rowid LIMIT 1")
+    fun observeNextVoiceNoteToUpload(senderJid: String): Flow<MessageEntity?>
+
+    @Query("SELECT voiceNoteFileName FROM messages WHERE outgoing = 1 AND voiceNoteFileName IS NOT NULL AND status IN ('QUEUED', 'PENDING', 'FAILED')")
+    suspend fun queuedVoiceNoteFiles(): List<String>
+
+    @Query("UPDATE messages SET body = :body WHERE id = :id AND outgoing = 1 AND status = 'QUEUED' AND voiceNoteFileName IS NOT NULL AND body = ''")
+    suspend fun recordVoiceNoteUpload(id: String, body: String): Int
+
+    @Query("UPDATE messages SET status = 'FAILED' WHERE id = :id AND outgoing = 1 AND status = 'QUEUED' AND voiceNoteFileName IS NOT NULL AND body = ''")
+    suspend fun markVoiceNoteUploadFailed(id: String)
+
+    @Query("UPDATE messages SET status = 'QUEUED' WHERE id = :id AND outgoing = 1 AND status = 'FAILED' AND voiceNoteFileName IS NOT NULL AND body = ''")
+    suspend fun requeueVoiceNoteUpload(id: String)
 
     @Query("SELECT * FROM messages WHERE conversationJid = :jid ORDER BY timestamp DESC, rowid DESC LIMIT 1")
     suspend fun latestInConversation(jid: String): MessageEntity?
@@ -26,7 +41,7 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE stanzaId = :stanzaId LIMIT 1")
     suspend fun findByStanzaId(stanzaId: String): MessageEntity?
 
-    @Query("UPDATE messages SET status = 'SENT', encryption = :encryption WHERE id = :id AND status = 'PENDING'")
+    @Query("UPDATE messages SET status = CASE WHEN status = 'PENDING' THEN 'SENT' ELSE status END, encryption = :encryption, voiceNoteFileName = NULL WHERE id = :id AND status IN ('PENDING', 'DELIVERED')")
     suspend fun markSent(id: String, encryption: MessageEncryption)
 
     @Query("UPDATE messages SET status = 'FAILED' WHERE id = :id AND status = 'PENDING'")
@@ -35,10 +50,10 @@ interface MessageDao {
     @Query("UPDATE messages SET status = 'FAILED' WHERE outgoing = 1 AND status = 'PENDING'")
     suspend fun markInterruptedSendsFailed()
 
-    @Query("UPDATE messages SET status = 'PENDING' WHERE id = :id AND outgoing = 1 AND status = 'FAILED'")
+    @Query("UPDATE messages SET status = 'PENDING' WHERE id = :id AND outgoing = 1 AND status = 'FAILED' AND (voiceNoteFileName IS NULL OR body != '')")
     suspend fun markPendingForRetry(id: String): Int
 
-    @Query("UPDATE messages SET status = 'PENDING' WHERE id = :id AND outgoing = 1 AND status = 'QUEUED'")
+    @Query("UPDATE messages SET status = 'PENDING' WHERE id = :id AND outgoing = 1 AND status = 'QUEUED' AND (voiceNoteFileName IS NULL OR body != '')")
     suspend fun claimQueuedMessage(id: String): Int
 
     @Query("UPDATE messages SET status = 'FAILED' WHERE id = :id AND outgoing = 1 AND status = 'QUEUED'")
@@ -47,6 +62,6 @@ interface MessageDao {
     @Query("DELETE FROM messages WHERE id = :id AND outgoing = 1 AND status = 'QUEUED'")
     suspend fun cancelQueuedMessage(id: String): Int
 
-    @Query("UPDATE messages SET status = 'DELIVERED' WHERE stanzaId = :stanzaId AND outgoing = 1 AND status != 'QUEUED'")
+    @Query("UPDATE messages SET status = 'DELIVERED' WHERE stanzaId = :stanzaId AND outgoing = 1 AND status != 'QUEUED' AND (voiceNoteFileName IS NULL OR body != '')")
     suspend fun markDelivered(stanzaId: String)
 }

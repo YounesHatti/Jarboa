@@ -262,7 +262,10 @@ class MainViewModel(
         ) return
         launchMessageSend {
             try {
-                container.messageRepository.cancelQueuedMessage(message)
+                queuedVoiceNote(message)?.let { file ->
+                    if (voicePlayback.value?.file == file) voicePlayer.stop()
+                }
+                container.cancelQueuedMessage(message)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -329,7 +332,9 @@ class MainViewModel(
                     mutableVoiceRecording.update { it?.copy(startedAt = startedAt) }
                 }
                 if (keep && !mutableBusy.value && signedIn.value) {
-                    mutableAttachmentDraft.value = AttachmentDraft(jid, SelectedAttachment(file, "Voice note", "m4a"))
+                    mutableAttachmentDraft.value = AttachmentDraft(
+                        jid, SelectedAttachment(file, "Voice note", "m4a"), recordedVoiceNote = true,
+                    )
                     temporaryFile = null
                 }
             } catch (cancelled: CancellationException) {
@@ -389,8 +394,15 @@ class MainViewModel(
     fun sendAttachment() {
         val draft = mutableAttachmentDraft.value ?: return
         val selected = draft.selected ?: return
-        if (attachmentJob?.isActive == true || !canSendTo(draft.jid)) return
+        if (attachmentJob?.isActive == true || mutableBusy.value || !signedIn.value ||
+            mutableSelectedConversation.value != draft.jid
+        ) return
         if (voicePlayback.value?.file == selected.file) voicePlayer.stop()
+        if (draft.recordedVoiceNote) {
+            queueVoiceNote(draft, selected)
+            return
+        }
+        if (!canSendTo(draft.jid)) return
         attachmentJob = viewModelScope.launch {
             val sendJob = currentCoroutineContext().job
             mutableAttachmentDraft.value = draft.copy(working = true, status = "Checking encryption")
@@ -434,6 +446,22 @@ class MainViewModel(
         }
     }
 
+    private fun queueVoiceNote(draft: AttachmentDraft, selected: SelectedAttachment) {
+        attachmentJob = viewModelScope.launch {
+            mutableAttachmentDraft.value = draft.copy(working = true, status = "Saving voice note")
+            try {
+                container.queueVoiceNote(draft.jid, selected) { mutableAttachmentDraft.value = null }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                mutableAttachmentDraft.value = draft.copy(
+                    status = "Couldn’t save the voice note. Your recording is still here.",
+                    needsRetry = true,
+                )
+            }
+        }
+    }
+
     fun discardAttachment() {
         if (mutableBusy.value || mutableAttachmentDraft.value == null) return
         val transfer = attachmentJob
@@ -451,6 +479,9 @@ class MainViewModel(
     }
 
     fun cachedAttachment(body: String): File? = container.attachmentStore.cached(body)
+
+    internal fun queuedVoiceNote(message: DirectMessage): File? =
+        message.voiceNoteFileName?.let(container.attachmentStore::queuedVoiceNote)
 
     fun downloadAttachment(message: DirectMessage) {
         if (downloadJobs[message.id]?.isActive == true || mutableBusy.value || !signedIn.value) return
@@ -572,6 +603,7 @@ data class AttachmentDraft(
     val working: Boolean = false,
     val needsRetry: Boolean = false,
     val uploadedBody: String? = null,
+    val recordedVoiceNote: Boolean = false,
 )
 
 data class AttachmentTransfer(val status: String, val percent: Int? = null, val working: Boolean = false)
