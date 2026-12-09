@@ -11,8 +11,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
@@ -65,8 +67,13 @@ class AttachmentRuntimeTest {
                 assertNull(messages.firstQueuedMessage(sender))
                 assertFalse(messages.claimQueuedMessage(queued.id))
 
-                server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_DURING_REQUEST_BODY))
-                server.enqueue(MockResponse().setResponseCode(201))
+                val disconnect = MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_DURING_REQUEST_BODY)
+                val accepted = MockResponse().setResponseCode(201)
+                // MockWebServer records interrupted reads without consuming a queued response.
+                server.dispatcher = object : Dispatcher() {
+                    override fun peek(): MockResponse = if (server.requestCount == 0) disconnect else accepted
+                    override fun dispatch(request: RecordedRequest): MockResponse = accepted
+                }
                 withTimeout(20_000) {
                     uploadQueuedVoiceNote(
                         queued, messages, reopenedStore, canSend = { true },
@@ -81,6 +88,8 @@ class AttachmentRuntimeTest {
                 assertEquals(2, server.requestCount)
                 val interrupted = server.takeRequest()
                 val completed = server.takeRequest()
+                assertNotNull(interrupted.failure)
+                assertNull(completed.failure)
                 assertNotEquals(interrupted.path, completed.path)
                 val ciphertext = completed.body.readByteArray()
                 assertFalse(ciphertext.contentEquals(expected))
