@@ -73,6 +73,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -484,6 +485,9 @@ private fun ConversationScreen(
     val messageFlow = remember(viewModel, jid) { viewModel.messages(jid) }
     val messages by messageFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val contactSecurity by viewModel.contactSecurity.collectAsStateWithLifecycle()
+    val attachmentDraft by viewModel.attachmentDraft.collectAsStateWithLifecycle()
+    val voiceRecording by viewModel.voiceRecording.collectAsStateWithLifecycle()
+    val recordingForChat = voiceRecording?.takeIf { it.jid == jid }
     val listState = rememberLazyListState()
     var draft by rememberSaveable(jid) { mutableStateOf("") }
     var replyToId by rememberSaveable(jid) { mutableStateOf<String?>(null) }
@@ -497,6 +501,7 @@ private fun ConversationScreen(
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
     val replyTargets = remember(messages) { messages.filter(DirectMessage::canReplyTo).groupBy(DirectMessage::replyReferenceId) }
     val replyingTo = replyToId?.let { id -> messages.firstOrNull { it.id == id && it.canReplyTo } }
     val canSendDraft = canSend && draft.isNotBlank() && (replyToId == null || replyingTo != null)
@@ -579,7 +584,11 @@ private fun ConversationScreen(
         },
         bottomBar = {
             Column {
-                val canAttach = canSend && replyToId == null
+                if (recordingForChat != null) {
+                    VoiceRecordingBar(recordingForChat, viewModel::finishVoiceNote, Modifier.navigationBarsPadding())
+                    return@Column
+                }
+                val canAttach = canSend && replyToId == null && voiceRecording == null
                 AttachmentDraftCard(jid, viewModel, canAttach)
                 if (replyToId != null) {
                     Row(
@@ -615,11 +624,23 @@ private fun ConversationScreen(
                         keyboardActions = KeyboardActions(onSend = { sendDraft() }),
                     )
                     Spacer(Modifier.width(10.dp))
-                    Button(
-                        onClick = ::sendDraft,
-                        enabled = canSendDraft,
-                        modifier = Modifier.height(56.dp),
-                    ) { Text("Send") }
+                    if (draft.isEmpty() && replyToId == null) {
+                        VoiceRecordButton(
+                            enabled = voiceRecording == null && attachmentDraft == null,
+                            onStart = {
+                                focus.clearFocus()
+                                keyboard?.hide()
+                                viewModel.startVoiceNote(jid)
+                            },
+                            onPermissionDenied = viewModel::microphonePermissionDenied,
+                        )
+                    } else {
+                        Button(
+                            onClick = ::sendDraft,
+                            enabled = canSendDraft,
+                            modifier = Modifier.height(56.dp),
+                        ) { Text("Send") }
+                    }
                 }
             }
         },
@@ -654,13 +675,15 @@ private fun ConversationScreen(
                             original = original,
                             highlighted = jumpToId == message.id,
                             onJump = { jumpToId = it },
-                            onReply = {
-                                replyToId = message.id
-                                if (canSend) {
-                                    focusRequester.requestFocus()
-                                    keyboard?.show()
+                            onReply = if (recordingForChat == null) {
+                                {
+                                    replyToId = message.id
+                                    if (canSend) {
+                                        focusRequester.requestFocus()
+                                        keyboard?.show()
+                                    }
                                 }
-                            },
+                            } else null,
                             viewModel = viewModel,
                         )
                     }
@@ -774,7 +797,7 @@ private fun MessageBubble(
     original: DirectMessage?,
     highlighted: Boolean,
     onJump: (String) -> Unit,
-    onReply: () -> Unit,
+    onReply: (() -> Unit)?,
     viewModel: MainViewModel,
 ) {
     val isAttachment = message.body.startsWith("aesgcm:", ignoreCase = true)
@@ -784,7 +807,7 @@ private fun MessageBubble(
         horizontalArrangement = if (message.outgoing) Arrangement.End else Arrangement.Start,
     ) {
         Box(Modifier.fillMaxWidth(0.82f), contentAlignment = bubbleAlignment) {
-            ReplyableMessage(onReply.takeIf { message.canReplyTo }) { onLongPress ->
+            ReplyableMessage(onReply?.takeIf { message.canReplyTo }) { onLongPress ->
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = if (message.outgoing) Color.White else MaterialTheme.colorScheme.surfaceVariant,

@@ -32,6 +32,8 @@ class AttachmentStore internal constructor(private val context: Context, private
         downloaded.listFiles()?.filter { it.name.endsWith(".part") }?.forEach { it.delete() }
     }
 
+    internal fun createVoiceNoteFile(): File = File.createTempFile("voice-", ".m4a", staged)
+
     suspend fun select(uri: Uri, photo: Boolean): SelectedAttachment = withContext(Dispatchers.IO) {
         require(uri.scheme == "content") { "Select an attachment with the Android picker." }
         val coroutine = currentCoroutineContext()

@@ -36,6 +36,8 @@ The Room database and OMEMO key files are app-sandboxed but not separately encry
 
 Reply text and quoted excerpts are inside the OMEMO payload. The XMPP reply reference and fallback range are metadata visible to the server.
 
+Jarboa requests microphone access when the user taps record. It stops recording when the chat closes or the app goes into the background. Voice notes are staged in private app storage for review and use the same encrypted transfer as other attachments.
+
 Verify device fingerprints through a separate trusted channel before treating a contact as verified. “Encrypted, unverified” protects against passive server reading but does not rule out a malicious first-key substitution. OMEMO does not hide addresses, timing, server IPs, device compromise, screenshots, keyboards, accessibility services, or notification access.
 
 ## Release authenticity

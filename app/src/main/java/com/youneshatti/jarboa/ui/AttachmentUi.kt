@@ -25,6 +25,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.youneshatti.jarboa.MainViewModel
 import com.youneshatti.jarboa.data.attachment.EncryptedAttachment
+import com.youneshatti.jarboa.data.attachment.isAudioAttachmentExtension
 import com.youneshatti.jarboa.data.attachment.isImageAttachmentExtension
 import com.youneshatti.jarboa.domain.model.DirectMessage
 import com.youneshatti.jarboa.domain.model.MessageEncryption
@@ -73,24 +74,37 @@ internal fun AttachButton(jid: String, viewModel: MainViewModel, enabled: Boolea
 internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canSend: Boolean) {
     val current by viewModel.attachmentDraft.collectAsStateWithLifecycle()
     val draft = current ?: return
+    val isAudio = draft.selected?.let { isAudioAttachmentExtension(it.extension) } == true
     Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             if (draft.jid != jid) Text("Attachment to ${draft.jid}", style = MaterialTheme.typography.labelMedium)
             draft.selected?.let { selected ->
-                Text(selected.name, maxLines = 2, style = MaterialTheme.typography.bodyMedium.forChatContent())
-                if (isImageAttachmentExtension(selected.extension)) {
-                    PrivateImage(selected.file, Modifier.fillMaxWidth().heightIn(max = 100.dp))
+                if (isAudio) {
+                    VoiceNotePlayback(
+                        selected.file,
+                        viewModel.voicePlayback,
+                        onToggle = { viewModel.toggleVoicePlayback(jid, selected.file) },
+                        title = selected.name,
+                        enabled = !draft.working && draft.jid == jid,
+                    )
+                } else {
+                    Text(selected.name, maxLines = 2, style = MaterialTheme.typography.bodyMedium.forChatContent())
+                    if (isImageAttachmentExtension(selected.extension)) {
+                        PrivateImage(selected.file, Modifier.fillMaxWidth().heightIn(max = 100.dp))
+                    }
+                    Text("${(selected.size / 1024).coerceAtLeast(1)} KB", style = MaterialTheme.typography.labelSmall)
                 }
-                Text("${(selected.size / 1024).coerceAtLeast(1)} KB", style = MaterialTheme.typography.labelSmall)
             }
             draft.status?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
             if (draft.working) TransferProgress(draft.percent)
             Row {
-                TextButton(onClick = viewModel::discardAttachment) { Text(if (draft.working) "Cancel transfer" else "Remove") }
+                TextButton(onClick = viewModel::discardAttachment) {
+                    Text(if (draft.working) "Cancel transfer" else if (isAudio) "Discard" else "Remove")
+                }
                 if (!draft.working && draft.selected != null) TextButton(
                     onClick = viewModel::sendAttachment,
                     enabled = canSend && draft.jid == jid,
-                ) { Text("Send attachment") }
+                ) { Text(if (isAudio) "Send voice note" else "Send attachment") }
             }
         }
     }
@@ -125,11 +139,23 @@ internal fun ColumnScope.AttachmentContent(
     }
 
     Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp)) {
-        Text(if (isImage) "Photo" else attachment.fileName, style = MaterialTheme.typography.bodyLarge)
-        if (cached != null) {
-            Text("${(cached.length() / 1024).coerceAtLeast(1)} KB · Stored in Jarboa", style = MaterialTheme.typography.labelSmall)
+        val isAudio = attachment.isAudio
+        if (cached != null && isAudio) {
+            VoiceNotePlayback(
+                cached,
+                viewModel.voicePlayback,
+                onToggle = { viewModel.toggleVoicePlayback(message.conversationJid, cached) },
+            )
             AttachmentAction("Save a copy") { save.launch(attachment.fileName) }
-        } else {
+            return@Column
+        }
+        val title = when {
+            isImage -> "Photo"
+            isAudio -> "Voice note"
+            else -> attachment.fileName
+        }
+        Text(title, style = MaterialTheme.typography.bodyLarge)
+        if (cached == null) {
             Text(transfer?.status ?: "Tap to download and verify", style = MaterialTheme.typography.bodySmall)
             if (transfer?.working == true) {
                 TransferProgress(transfer.percent)
@@ -139,6 +165,9 @@ internal fun ColumnScope.AttachmentContent(
                     viewModel.downloadAttachment(message)
                 }
             }
+        } else {
+            Text("${(cached.length() / 1024).coerceAtLeast(1)} KB · Stored in Jarboa", style = MaterialTheme.typography.labelSmall)
+            AttachmentAction("Save a copy") { save.launch(attachment.fileName) }
         }
     }
 }
