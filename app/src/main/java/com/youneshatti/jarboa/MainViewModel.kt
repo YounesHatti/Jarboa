@@ -1,12 +1,19 @@
 package com.youneshatti.jarboa
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.core.content.ContextCompat
 import com.youneshatti.jarboa.data.attachment.SelectedAttachment
 import com.youneshatti.jarboa.data.attachment.EncryptedAttachment
 import com.youneshatti.jarboa.data.attachment.AttachmentSendStage
+import com.youneshatti.jarboa.data.attachment.VoiceNotePlayer
 import com.youneshatti.jarboa.data.attachment.attachmentSendFailure
+import com.youneshatti.jarboa.data.attachment.recordVoiceNote
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
@@ -53,10 +60,15 @@ class MainViewModel(
     private val mutableNotificationPrivacy = MutableStateFlow(container.settingsStore.hideNotificationContent)
     private val mutableAttachmentDraft = MutableStateFlow<AttachmentDraft?>(null)
     private val mutableTransfers = MutableStateFlow<Map<String, AttachmentTransfer>>(emptyMap())
+    private val mutableVoiceRecording = MutableStateFlow<VoiceRecording?>(null)
+    private val voicePlayer = VoiceNotePlayer(application, viewModelScope)
+    private var voiceFinish: CompletableDeferred<Boolean>? = null
     private var attachmentJob: Job? = null
     private val downloadJobs = mutableMapOf<String, Job>()
     val attachmentDraft = mutableAttachmentDraft.asStateFlow()
     val transfers = mutableTransfers.asStateFlow()
+    internal val voiceRecording = mutableVoiceRecording.asStateFlow()
+    internal val voicePlayback = voicePlayer.state
 
     val signedIn: StateFlow<Boolean> = mutableSignedIn.asStateFlow()
     val busy: StateFlow<Boolean> = mutableBusy.asStateFlow()
@@ -153,6 +165,7 @@ class MainViewModel(
                 return
             }
         }
+        if (mutableSelectedConversation.value != normalized) finishChatAudio()
         mutableSelectedConversation.value = normalized
         updateVisibleConversation()
     }
@@ -170,6 +183,7 @@ class MainViewModel(
 
     fun setForeground(value: Boolean) {
         foreground.value = value
+        if (!value) finishChatAudio()
         updateVisibleConversation()
     }
 
@@ -182,6 +196,7 @@ class MainViewModel(
     }
 
     fun closeConversation() {
+        finishChatAudio()
         mutableSelectedConversation.value = null
         updateVisibleConversation()
         mutableContactSecurity.value = null
@@ -228,8 +243,73 @@ class MainViewModel(
         mutableNotificationPrivacy.value = hidden
     }
 
+    internal fun startVoiceNote(jid: String) {
+        if (!foreground.value || !signedIn.value || mutableBusy.value || mutableSelectedConversation.value != jid ||
+            mutableAttachmentDraft.value != null || mutableVoiceRecording.value != null || attachmentJob?.isActive == true
+        ) return
+        val app = getApplication<Application>()
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            microphonePermissionDenied()
+            return
+        }
+
+        voicePlayer.stop()
+        val finish = CompletableDeferred<Boolean>()
+        voiceFinish = finish
+        mutableVoiceRecording.value = VoiceRecording(jid)
+        attachmentJob = viewModelScope.launch {
+            var temporaryFile: File? = null
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    container.attachmentStore.createVoiceNoteFile().also { temporaryFile = it }
+                }
+                val keep = recordVoiceNote(app, file, finish) { startedAt ->
+                    mutableVoiceRecording.update { it?.copy(startedAt = startedAt) }
+                }
+                if (keep && !mutableBusy.value && signedIn.value) {
+                    mutableAttachmentDraft.value = AttachmentDraft(jid, SelectedAttachment(file, "Voice note", "m4a"))
+                    temporaryFile = null
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (foreground.value && mutableSelectedConversation.value == jid) {
+                    mutableError.value = "Jarboa could not record this note. Check microphone access and try a longer recording."
+                }
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) { temporaryFile?.delete() }
+                voiceFinish = null
+                mutableVoiceRecording.value = null
+            }
+        }
+    }
+
+    internal fun finishVoiceNote(keep: Boolean) {
+        if (voiceFinish?.complete(keep) == true) {
+            mutableVoiceRecording.update { it?.copy(finishing = true) }
+        }
+    }
+
+    internal fun microphonePermissionDenied() {
+        mutableError.value = "Allow microphone access for Jarboa in Android’s app settings to record a voice note."
+    }
+
+    internal fun toggleVoicePlayback(jid: String, file: File) {
+        if (foreground.value && signedIn.value && !mutableBusy.value &&
+            mutableSelectedConversation.value == jid && mutableVoiceRecording.value == null
+        ) {
+            voicePlayer.toggle(file)
+        }
+    }
+
+    private fun finishChatAudio() {
+        finishVoiceNote(keep = true)
+        voicePlayer.stop()
+    }
+
     fun selectAttachment(jid: String, uri: Uri, photo: Boolean) {
-        if (attachmentJob?.isActive == true || mutableBusy.value || !signedIn.value) return
+        if (attachmentJob?.isActive == true || mutableVoiceRecording.value != null || mutableBusy.value || !signedIn.value) return
+        if (voicePlayback.value?.file == mutableAttachmentDraft.value?.selected?.file) voicePlayer.stop()
         attachmentJob = viewModelScope.launch {
             mutableAttachmentDraft.value?.selected?.file?.let { withContext(Dispatchers.IO) { it.delete() } }
             mutableAttachmentDraft.value = AttachmentDraft(jid, status = "Preparing attachment", working = true)
@@ -248,6 +328,7 @@ class MainViewModel(
         val draft = mutableAttachmentDraft.value ?: return
         val selected = draft.selected ?: return
         if (attachmentJob?.isActive == true || mutableBusy.value) return
+        if (voicePlayback.value?.file == selected.file) voicePlayer.stop()
         attachmentJob = viewModelScope.launch {
             mutableAttachmentDraft.value = draft.copy(working = true, status = "Checking encryption")
             var stage = AttachmentSendStage.CHECKING
@@ -283,7 +364,10 @@ class MainViewModel(
     fun discardAttachment() {
         viewModelScope.launch {
             attachmentJob?.cancelAndJoin()
-            mutableAttachmentDraft.value?.selected?.file?.let { withContext(Dispatchers.IO) { it.delete() } }
+            mutableAttachmentDraft.value?.selected?.file?.let {
+                if (voicePlayback.value?.file == it) voicePlayer.stop()
+                withContext(Dispatchers.IO) { it.delete() }
+            }
             mutableAttachmentDraft.value = null
         }
     }
@@ -357,6 +441,7 @@ class MainViewModel(
         container.setVisibleConversation(null)
         viewModelScope.launch {
             mutableBusy.value = true
+            voicePlayer.stop()
             attachmentJob?.cancelAndJoin()
             downloadJobs.values.toList().forEach { it.cancelAndJoin() }
             downloadJobs.clear()
@@ -371,6 +456,11 @@ class MainViewModel(
         }
     }
 
+    override fun onCleared() {
+        voicePlayer.stop()
+        super.onCleared()
+    }
+
     class Factory(
         private val application: Application,
         private val container: AppContainer,
@@ -382,6 +472,8 @@ class MainViewModel(
         }
     }
 }
+
+internal data class VoiceRecording(val jid: String, val startedAt: Long? = null, val finishing: Boolean = false)
 
 data class AttachmentDraft(
     val jid: String,

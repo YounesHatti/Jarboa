@@ -8,7 +8,12 @@ private val quoteWhitespace = Regex("[\\s\\p{Z}\\p{Cc}]+")
 /** A quote can describe an attachment, but must never copy its download URL or decryption key. */
 internal fun replyQuote(body: String): String {
     if (body.startsWith("aesgcm:", ignoreCase = true)) {
-        return if (EncryptedAttachment.parse(body)?.isImage == true) "Photo" else "Attachment"
+        val attachment = EncryptedAttachment.parse(body)
+        return when {
+            attachment?.isImage == true -> "Photo"
+            attachment?.isAudio == true -> "Voice note"
+            else -> "Attachment"
+        }
     }
     if (body.contains("aesgcm:", ignoreCase = true)) return "Attachment"
     val text = body.replace(quoteWhitespace, " ").trim().ifEmpty { "Message" }

@@ -37,10 +37,16 @@ import androidx.compose.ui.unit.sp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.youneshatti.jarboa.notifications.JarboaNotifier
+import com.youneshatti.jarboa.data.attachment.VoiceNotePlayer
 import com.youneshatti.jarboa.ui.PhotoAttachment
 import com.youneshatti.jarboa.ui.ReplyableMessage
+import com.youneshatti.jarboa.ui.VoiceNotePlayback
 import com.youneshatti.jarboa.ui.forChatContent
 import com.youneshatti.jarboa.ui.theme.JarboaTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -52,6 +58,36 @@ class ChatPresentationTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @get:Rule val compose = createComposeRule()
+
+    @Test
+    fun voiceNotePlaysAndPausesInTheChat() {
+        val file = File.createTempFile("voice-fixture-", ".wav", context.cacheDir)
+        file.writeTestAudio()
+        val playbackScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val player = VoiceNotePlayer(context, playbackScope)
+        try {
+            compose.setContent {
+                JarboaTheme {
+                    VoiceNotePlayback(file, player.state, onToggle = { player.toggle(file) })
+                }
+            }
+            compose.onNodeWithContentDescription("Play voice note").performClick()
+            compose.waitUntil(timeoutMillis = 5_000) { player.state.value?.playing == true }
+            compose.waitUntil(timeoutMillis = 5_000) { (player.state.value?.positionMillis ?: 0) > 0 }
+            compose.onNodeWithContentDescription("Pause voice note").assertIsDisplayed().performClick()
+            compose.runOnIdle {
+                val playback = checkNotNull(player.state.value)
+                assertFalse(playback.playing)
+                assertTrue(playback.durationMillis >= 7_900)
+                assertTrue(playback.positionMillis > 0)
+            }
+            compose.onNodeWithContentDescription("Play voice note").assertIsDisplayed()
+        } finally {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { player.stop() }
+            playbackScope.cancel()
+            file.delete()
+        }
+    }
 
     @Test
     fun swipeAndLongPressReplyWithoutTakingOverVerticalScrolling() {

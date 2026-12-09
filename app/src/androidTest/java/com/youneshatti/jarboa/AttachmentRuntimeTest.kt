@@ -31,23 +31,25 @@ class AttachmentRuntimeTest {
             .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager)
             .followRedirects(false).followSslRedirects(false).build())
         val store = AttachmentStore(context, http)
-        val source = File(context.cacheDir, "attachment-fixture.txt")
-        source.writeText("Private file contents العربية")
+        val source = File.createTempFile("voice-fixture-", ".wav", context.cacheDir)
+        source.writeTestAudio()
         try {
             server.enqueue(MockResponse().setResponseCode(201))
-            val body = store.upload(SelectedAttachment(source, "private-filename.txt", "txt"), { name, size ->
-                assertFalse(name.contains("private-filename"))
+            val body = store.upload(SelectedAttachment(source, "private-voice.wav", "wav"), { name, size ->
+                assertFalse(name.contains("private-voice"))
                 assertEquals(source.length() + 16, size)
                 UploadSlot(server.url("/put").toString(), server.url("/get/$name").toString(),
                     mapOf("Authorization" to "test-token", "X-Leak" to "must-not-be-sent"))
             }) { _, _ -> }
             val uploaded = server.takeRequest()
             assertEquals("PUT", uploaded.method)
+            assertEquals("application/octet-stream", uploaded.getHeader("Content-Type"))
             assertEquals("test-token", uploaded.getHeader("Authorization"))
             assertNull(uploaded.getHeader("X-Leak"))
             val ciphertext = uploaded.body.readByteArray()
             assertFalse(ciphertext.contentEquals(source.readBytes()))
             val attachment = EncryptedAttachment.parse(body)!!
+            assertTrue(attachment.isAudio)
             assertFalse(uploaded.requestUrl.toString().contains(attachment.key.hex()))
             store.clear()
             assertNull(store.cached(body))

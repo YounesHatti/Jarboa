@@ -48,7 +48,9 @@ class XmppRepliesTest {
     fun attachmentQuoteContainsNoDownloadUrlOrKey() {
         val photo = EncryptedAttachment.create("https://upload.jarboa.test/private.jpg").body
         val file = EncryptedAttachment.create("https://upload.jarboa.test/private.pdf").body
+        val voice = EncryptedAttachment.create("https://upload.jarboa.test/private.m4a").body
         assertEquals("Photo", replyQuote(photo))
+        assertEquals("Voice note", replyQuote(voice))
         assertEquals("Attachment", replyQuote(file))
         assertEquals("> Attachment\n\n", replyFallbackPrefix(original.copy(quote = "File $file")))
     }
