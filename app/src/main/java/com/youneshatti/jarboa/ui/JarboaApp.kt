@@ -493,6 +493,7 @@ private fun ConversationScreen(
     val draft = composerDrafts[jid] ?: ComposerDraft()
     val replyToId = draft.replyToId
     val attachmentDraft by viewModel.attachmentDraft.collectAsStateWithLifecycle()
+    val attachmentForChat = attachmentDraft?.takeIf { it.jid == jid }
     val voiceRecording by viewModel.voiceRecording.collectAsStateWithLifecycle()
     val recordingForChat = voiceRecording?.takeIf { it.jid == jid }
     val listState = rememberLazyListState()
@@ -510,11 +511,11 @@ private fun ConversationScreen(
     val focus = LocalFocusManager.current
     val replyTargets = remember(messages) { messages.filter(DirectMessage::canReplyTo).groupBy(DirectMessage::replyReferenceId) }
     val replyingTo = replyToId?.let { id -> messages.firstOrNull { it.id == id && it.canReplyTo } }
-    val canSendDraft = !busy && !draft.saving && draft.text.isNotBlank() && (replyToId == null || replyingTo != null)
+    val canSendDraft = !busy && draft.canSubmit(attachmentForChat, replyingTo?.id)
 
     fun sendDraft() {
         if (!canSendDraft) return
-        viewModel.sendMessage(jid, replyingTo)
+        viewModel.sendDraft(jid, replyingTo)
     }
 
     BackHandler(onBack = viewModel::closeConversation)
@@ -592,8 +593,8 @@ private fun ConversationScreen(
                     VoiceRecordingBar(recordingForChat, viewModel::finishVoiceNote, Modifier.navigationBarsPadding())
                     return@Column
                 }
-                val canAttach = !busy && replyToId == null && voiceRecording == null
-                AttachmentDraftCard(jid, viewModel, canQueue = canAttach)
+                val canAttach = !busy && !draft.saving && replyToId == null && voiceRecording == null
+                attachmentDraft?.let { AttachmentDraftCard(jid, viewModel, it) }
                 if (replyToId != null) {
                     Row(
                         Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp),
@@ -612,7 +613,7 @@ private fun ConversationScreen(
                         }
                     }
                 }
-                if (draft.needsRetry) {
+                if (draft.needsRetry && attachmentForChat == null) {
                     Text(
                         "Couldn’t save the message. Your draft is still here.",
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
@@ -635,13 +636,14 @@ private fun ConversationScreen(
                         modifier = Modifier.weight(1f).focusRequester(focusRequester),
                         enabled = !busy,
                         readOnly = draft.saving,
-                        placeholder = { Text("Message") },
+                        label = if (attachmentForChat != null) ({ Text("Caption (optional)") }) else null,
+                        placeholder = { if (attachmentForChat == null) Text("Message") },
                         maxLines = 4,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { sendDraft() }),
                     )
                     Spacer(Modifier.width(10.dp))
-                    if (draft.text.isEmpty() && replyToId == null) {
+                    if (draft.text.isEmpty() && replyToId == null && attachmentForChat == null) {
                         VoiceRecordButton(
                             enabled = !busy && voiceRecording == null && attachmentDraft == null,
                             onStart = {
@@ -695,7 +697,7 @@ private fun ConversationScreen(
                             original = original,
                             highlighted = jumpToId == message.id,
                             onJump = { jumpToId = it },
-                            onReply = if (recordingForChat == null && !busy && !draft.saving) {
+                            onReply = if (recordingForChat == null && attachmentForChat == null && !busy && !draft.saving) {
                                 {
                                     viewModel.editComposerDraft(jid) { it.copy(replyToId = message.id) }
                                     focusRequester.requestFocus()

@@ -52,7 +52,7 @@ jobs:
           grep -q 'JARBOA_TEST_INVALID_DISCO' ci/prosody.log
           grep -q 'JARBOA_TEST_REPLY_METADATA' ci/prosody.log
           grep -q 'JARBOA_TEST_OMEMO_TEMPORARY_FAILURE 2' ci/prosody.log
-          test "$(grep -c 'JARBOA_TEST_QUEUED_ENCRYPTED' ci/prosody.log)" -eq 6
+          test "$(grep -c 'JARBOA_TEST_QUEUED_ENCRYPTED' ci/prosody.log)" -eq 7
           for id in ci-forward ci-reply ci-offline ci-reconnect ci-attachment ci-upload-concurrent ci-auto-recovery; do
             grep -q "JARBOA_TEST_ENCRYPTED $id" ci/prosody.log
           done

@@ -37,8 +37,10 @@ class MessageRepository(private val database: JarboaDatabase) {
         reply: MessageReply? = null,
         queued: Boolean = false,
         queuedAttachmentFileName: String? = null,
+        attachmentCaption: String = "",
     ): DirectMessage {
         require(queuedAttachmentFileName == null || (queued && body.isEmpty()))
+        require(attachmentCaption.isBlank() || queuedAttachmentFileName != null)
         val timestamp = System.currentTimeMillis()
         val message = MessageEntity(
             id = UUID.randomUUID().toString(),
@@ -54,18 +56,29 @@ class MessageRepository(private val database: JarboaDatabase) {
             queuedAttachmentFileName = queuedAttachmentFileName,
         )
         val messageWithStanzaId = message.copy(stanzaId = message.id)
+        val caption = attachmentCaption.takeIf(String::isNotBlank)?.let { text ->
+            val id = UUID.randomUUID().toString()
+            message.copy(
+                id = id,
+                stanzaId = id,
+                body = text,
+                reply = MessageReply(message.id, senderJid, message.preview()),
+                queuedAttachmentFileName = null,
+            )
+        }
         database.withTransaction {
             val existing = database.conversationDao().find(recipientJid)
             database.conversationDao().upsert(
                 ConversationEntity(
                     jid = recipientJid,
                     displayName = existing?.displayName ?: recipientJid.substringBefore('@'),
-                    latestPreview = message.preview(),
+                    latestPreview = (caption ?: message).preview(),
                     latestTimestamp = timestamp,
                     unreadCount = existing?.unreadCount ?: 0,
                 ),
             )
             database.messageDao().upsert(messageWithStanzaId)
+            if (caption != null) database.messageDao().upsert(caption)
         }
         return messageWithStanzaId.toDomain()
     }
@@ -153,6 +166,9 @@ class MessageRepository(private val database: JarboaDatabase) {
         val messages = database.messageDao()
         val cancelled = messages.findByStanzaId(message.id) ?: return@withTransaction null
         if (messages.cancelQueuedMessage(message.id) != 1) return@withTransaction null
+        if (cancelled.queuedAttachmentFileName != null) {
+            messages.cancelAttachmentCaption(cancelled.id, cancelled.conversationJid, cancelled.senderJid)
+        }
         val conversations = database.conversationDao()
         val jid = cancelled.conversationJid
         val conversation = conversations.find(jid) ?: return@withTransaction cancelled.toDomain()

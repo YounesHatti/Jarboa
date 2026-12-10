@@ -233,6 +233,7 @@ class AppContainer internal constructor(
     internal suspend fun queueAttachment(
         recipientJid: String,
         selected: SelectedAttachment,
+        caption: String = "",
         onStored: () -> Unit = {},
     ): DirectMessage {
         recoverInterruptedSends.await()
@@ -243,6 +244,7 @@ class AppContainer internal constructor(
             val message = try {
                 messageRepository.prepareOutgoing(
                     recipientJid, senderJid, body = "", queued = true, queuedAttachmentFileName = fileName,
+                    attachmentCaption = caption,
                 )
             } catch (failure: Throwable) {
                 withContext(Dispatchers.IO) { attachmentStore.queuedAttachment(fileName)?.delete() }
