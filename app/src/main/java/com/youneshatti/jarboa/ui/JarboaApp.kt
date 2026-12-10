@@ -250,6 +250,7 @@ private fun JarboaMark() {
 
 private enum class HomeTab(val title: String, val glyph: String) {
     CHATS("Chats", "●"),
+    CHANNELS("Channels", "≋"),
     CONTACTS("Contacts", "◇"),
     SETTINGS("Settings", "≡"),
 }
@@ -323,6 +324,7 @@ private fun HomeScreen(viewModel: MainViewModel, busy: Boolean) {
                 onAddContact = { showNewChat = true },
                 modifier = Modifier.padding(padding),
             )
+            HomeTab.CHANNELS -> ChannelsScreen(viewModel.channels, busy, Modifier.padding(padding))
             HomeTab.SETTINGS -> SettingsScreen(
                 viewModel = viewModel,
                 state = connectionState,
@@ -1016,6 +1018,10 @@ private fun SettingsScreen(
         item {
             OutlinedButton(onClick = viewModel::signOut, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Text("Sign out and erase local data")
+            }
+            val channels by viewModel.channels.state.collectAsStateWithLifecycle()
+            if (channels.saved.any { it.displayName != null || it.visibilityPending }) {
+                Text("Switch visible follows to private before signing out to remove those public names.", style = MaterialTheme.typography.bodySmall)
             }
         }
     }

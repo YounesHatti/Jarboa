@@ -49,6 +49,7 @@ class MainViewModel(
     application: Application,
     private val container: AppContainer,
 ) : AndroidViewModel(application) {
+    internal val channels = com.youneshatti.jarboa.ui.ChannelsController(container.channelStore, container.channelPubSub, viewModelScope)
     private val mutableSignedIn = MutableStateFlow(container.accountStore.hasAccount())
     private val mutableBusy = MutableStateFlow(false)
     private val mutableError = MutableStateFlow<String?>(null)
@@ -490,6 +491,7 @@ class MainViewModel(
         container.setVisibleConversation(null)
         viewModelScope.launch {
             mutableBusy.value = true
+            channels.reset()
             voicePlayer.stop()
             messageSendJobs.forEach { it.cancel() }
             attachmentJob?.cancelAndJoin()

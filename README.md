@@ -12,6 +12,7 @@ Jarboa is a small, privacy-focused XMPP messenger for Android and GrapheneOS. It
 - Direct one-to-one messages and delivery receipts
 - OMEMO-encrypted outgoing direct messages with no plaintext fallback
 - Encrypted photos and files up to 25 MiB (subject to the server's upload limit), with explicit downloads and private image previews
+- Public text announcements through XMPP PubSub on supporting servers. Follow a channel from its link, keep the follow on the phone, or choose a public display name for its follower list.
 - Persistent device keys, automatic signed-prekey rotation, and fingerprint verification
 - Explicit first-seen, verified, distrusted, and changed-key states
 - Visible warnings for incoming plaintext and legacy 0.1.x history
