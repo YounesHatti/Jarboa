@@ -3,8 +3,14 @@ set -euo pipefail
 # This script runs on a disposable emulator managed by the smoke-test workflow.
 test "${GITHUB_ACTIONS:-}" = true
 trap 'timeout 10 adb logcat -d -t 1800 > ci/interop-logcat.txt || true' EXIT
-timeout 20 adb root
 timeout 30 adb wait-for-device
+for attempt in {1..4}; do
+    if timeout 15 adb root && timeout 20 adb wait-for-device && [ "$(timeout 10 adb shell id -u | tr -d '\r')" = 0 ]; then
+        break
+    fi
+    sleep 3
+done
+test "$(timeout 10 adb shell id -u | tr -d '\r')" = 0
 ca=app/src/runtimeCheck/res/raw/ci_ca.pem
 hash=$(openssl x509 -subject_hash_old -noout -in "$ca")
 adb push "$ca" /data/local/tmp/jarboa-interop-ca.pem
@@ -31,8 +37,8 @@ iptables -w 5 -t nat -A OUTPUT -d 192.0.2.25/32 -p tcp --dport 5281 \
     -j DNAT --to-destination 10.0.2.2:5281
 ANDROID
 curl --fail --silent --show-error --cacert "$ca" --resolve upload.jarboa.test:5281:127.0.0.1 https://upload.jarboa.test:5281/ -o /dev/null || test "$?" -eq 22
-adb install -g app/build/outputs/apk/debug/app-debug.apk
-adb install -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb install -g "$(find "$RUNNER_TEMP/jarboa" -name app-debug.apk -print -quit)"
+adb install -t -g "$(find "$RUNNER_TEMP/jarboa" -name app-debug-androidTest.apk -print -quit)"
 adb install -g "$RUNNER_TEMP/conversations.apk"
 adb shell cmd deviceidle whitelist +eu.siacs.conversations
 printf '%s\n' '<map><boolean name="show_connection_options" value="true"/></map>' > "$RUNNER_TEMP/conversations-prefs.xml"
