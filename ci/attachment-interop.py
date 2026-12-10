@@ -94,7 +94,9 @@ back()
 enter("10.0.2.2", "hostname")
 back()
 tap("save_button")
-find("Next", "Online", "Conversations", "Start conversation", seconds=60)
+signed_in = find("Publish avatar", "Online", "Conversations", "Start conversation", seconds=60)
+if signed_in.get("text") == "Publish avatar":
+    tap("Skip")
 
 print("Signing in to Jarboa", flush=True)
 open_jarboa()
