@@ -36,8 +36,8 @@ jobs:
           target: google_apis
           profile: pixel_7
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -writable-system
-          script: bash ci/attachment-interop.sh
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: timeout 8m bash ci/attachment-interop.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:

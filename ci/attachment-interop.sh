@@ -2,21 +2,31 @@
 set -euo pipefail
 # This script runs on a disposable emulator managed by the smoke-test workflow.
 test "${GITHUB_ACTIONS:-}" = true
-trap 'adb logcat -d -t 1800 > ci/interop-logcat.txt || true' EXIT
-adb root
-adb wait-for-device
-adb remount -R
-sleep 3
-adb wait-for-device
-timeout 90 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
-adb root
-adb wait-for-device
-adb remount
+trap 'timeout 10 adb logcat -d -t 1800 > ci/interop-logcat.txt || true' EXIT
+timeout 20 adb root
+timeout 30 adb wait-for-device
 ca=app/src/runtimeCheck/res/raw/ci_ca.pem
 hash=$(openssl x509 -subject_hash_old -noout -in "$ca")
-adb push "$ca" "/system/etc/security/cacerts/$hash.0"
-adb shell chmod 644 "/system/etc/security/cacerts/$hash.0"
-adb shell "printf '%s\n' '10.0.2.2 jarboa.test upload.jarboa.test' >> /system/etc/hosts"
+adb push "$ca" /data/local/tmp/jarboa-interop-ca.pem
+timeout 30 adb shell sh -s "$hash" <<'ANDROID'
+set -eu
+temp=/data/local/tmp
+certs="$temp/jarboa-interop-certs"
+hosts="$temp/jarboa-interop-hosts"
+mkdir -p "$certs"
+cp /system/etc/security/cacerts/* "$certs/"
+cp "$temp/jarboa-interop-ca.pem" "$certs/$1.0"
+cat /system/etc/hosts > "$hosts"
+printf '%s\n' '10.0.2.2 jarboa.test upload.jarboa.test' >> "$hosts"
+chmod 755 "$certs"
+chmod 644 "$certs"/* "$hosts"
+chcon -R u:object_r:system_file:s0 "$certs" "$hosts"
+for process in 1 $(pidof zygote64 zygote); do
+    nsenter -t "$process" -m mount -o bind "$certs" /system/etc/security/cacerts
+    nsenter -t "$process" -m mount -o bind "$hosts" /system/etc/hosts
+    nsenter -t "$process" -m ls "/system/etc/security/cacerts/$1.0"
+done
+ANDROID
 curl --fail --silent --show-error --cacert "$ca" --resolve upload.jarboa.test:5281:127.0.0.1 https://upload.jarboa.test:5281/ -o /dev/null || test "$?" -eq 22
 adb install -g "$(find "$RUNNER_TEMP/jarboa" -name app-debug.apk -print -quit)"
 adb install -g "$RUNNER_TEMP/conversations.apk"
