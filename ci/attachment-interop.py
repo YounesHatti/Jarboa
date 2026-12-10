@@ -85,6 +85,7 @@ def share_conversations_fixture():
     if "Error:" in result:
         raise AssertionError(result)
     tap("alice", "alice@jarboa.test")
+    tap("textSendButton")
 
 
 def wait_for_download(filename, folders):
