@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 
 CONVERSATIONS = "eu.siacs.conversations"
-JARBOA = "com.youneshatti.jarboa"
+JARBOA = "com.youneshatti.jarboa.debug"
 CAPTION = "Jarboa encrypted caption fixture"
 
 
@@ -64,7 +64,9 @@ def back():
 
 
 def open_jarboa():
-    adb("shell", "am", "start", "-n", f"{JARBOA}/.MainActivity")
+    result = adb("shell", "am", "start", "-W", "-n", f"{JARBOA}/com.youneshatti.jarboa.MainActivity")
+    if "Error:" in result:
+        raise AssertionError(result)
 
 
 def open_conversations_chat():

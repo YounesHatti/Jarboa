@@ -30,6 +30,7 @@ ANDROID
 curl --fail --silent --show-error --cacert "$ca" --resolve upload.jarboa.test:5281:127.0.0.1 https://upload.jarboa.test:5281/ -o /dev/null || test "$?" -eq 22
 adb install -g "$(find "$RUNNER_TEMP/jarboa" -name app-debug.apk -print -quit)"
 adb install -g "$RUNNER_TEMP/conversations.apk"
+adb shell cmd deviceidle whitelist +eu.siacs.conversations
 printf '%s\n' '<map><boolean name="show_connection_options" value="true"/></map>' > "$RUNNER_TEMP/conversations-prefs.xml"
 adb push "$RUNNER_TEMP/conversations-prefs.xml" /data/local/tmp/conversations-prefs.xml
 adb shell 'app=/data/data/eu.siacs.conversations; uid=$(stat -c %u "$app"); mkdir -p "$app/shared_prefs"; cp /data/local/tmp/conversations-prefs.xml "$app/shared_prefs/eu.siacs.conversations_preferences.xml"; chown -R "$uid:$uid" "$app/shared_prefs"; chmod 600 "$app/shared_prefs/eu.siacs.conversations_preferences.xml"; restorecon -R "$app/shared_prefs"'
