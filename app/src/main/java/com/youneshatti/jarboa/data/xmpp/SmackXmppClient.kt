@@ -89,6 +89,7 @@ class SmackXmppClient(
     private val mutableContacts = MutableStateFlow<List<XmppContact>>(emptyList())
     private val eventChannel = Channel<XmppEvent>(Channel.UNLIMITED)
     private val connectionMutex = Mutex()
+    private val channelOperationMutex = Mutex()
     private val omemoSetupMutex = Mutex()
     private val diagnostics = ConnectionDiagnostics()
     val connectionDiagnostics: StateFlow<String> = diagnostics.report
@@ -268,6 +269,17 @@ class SmackXmppClient(
         // An old account's in-flight slot must never escape after logout/account replacement.
         interruptibleXmppOperation(connectionMutex) { check(requireConnection() === active) }
         return slot
+    }
+
+    internal suspend fun <T> withChannelConnection(
+        timeoutMillis: Long = 20_000,
+        operation: (XMPPTCPConnection) -> T,
+    ): T {
+        val active = interruptibleXmppOperation(connectionMutex) { requireConnection() }
+        return interruptibleXmppOperation(channelOperationMutex, timeoutMillis) {
+            check(requireConnection() === active) { "The XMPP session changed." }
+            operation(active).also { check(requireConnection() === active) { "The XMPP session changed." } }
+        }
     }
 
     override suspend fun sendDirectMessage(

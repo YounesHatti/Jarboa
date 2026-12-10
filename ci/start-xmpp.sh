@@ -30,6 +30,9 @@ VirtualHost "wrong.test"
 Component "upload.jarboa.test" "http_file_share"
 modules_enabled = { "jarboa_audit"; }
 http_file_share_size_limit = 26214416
+Component "pubsub.jarboa.test" "pubsub"
+admins = { "channel-author@jarboa.test"; "channel-follower@jarboa.test" }
+expose_publisher = false
 EOF
 sudo chown -R prosody:prosody "$RUNTIME"
 sudo cp "$RUNTIME/prosody.cfg.lua" /etc/prosody/prosody.cfg.lua
@@ -38,6 +41,9 @@ sudo -u prosody prosodyctl register bob jarboa.test ci-bob-password
 sudo -u prosody prosodyctl register recovery jarboa.test ci-recovery-password
 sudo -u prosody prosodyctl register queue-sender jarboa.test ci-queue-sender-password
 sudo -u prosody prosodyctl register queue-peer jarboa.test ci-queue-peer-password
+sudo -u prosody prosodyctl register channel-author jarboa.test ci-channel-author-password
+sudo -u prosody prosodyctl register channel-follower jarboa.test ci-channel-follower-password
+sudo -u prosody prosodyctl register channel-reader jarboa.test ci-channel-reader-password
 sudo -u prosody prosody > ci/prosody.log 2>&1 &
 for attempt in {1..30}; do
   if (echo > /dev/tcp/127.0.0.1/5222) 2>/dev/null; then exit 0; fi

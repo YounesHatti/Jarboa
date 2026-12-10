@@ -1,6 +1,10 @@
 package com.youneshatti.jarboa
 
 import android.app.Application
+import com.youneshatti.jarboa.data.channel.ChannelStore
+import com.youneshatti.jarboa.data.xmpp.CHANNEL_NAMESPACE
+import com.youneshatti.jarboa.data.xmpp.ChannelPubSub
+import com.youneshatti.jarboa.data.xmpp.channelPayloadElements
 import androidx.room.Room
 import com.youneshatti.jarboa.data.attachment.AttachmentStore
 import com.youneshatti.jarboa.data.attachment.AttachmentUploadProgress
@@ -46,6 +50,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.jivesoftware.smack.android.AndroidSmackInitializer
 import org.jivesoftware.smack.provider.ProviderManager
+import org.jivesoftware.smack.parsing.StandardExtensionElementProvider
 import org.jxmpp.jid.impl.JidCreate
 import java.io.File
 
@@ -57,6 +62,9 @@ class JarboaApplication : Application() {
         super.onCreate()
         AndroidSmackInitializer.initialize(this)
         ProviderManager.addExtensionProvider("fallback", FALLBACK_NAMESPACE, ReplyFallbackProvider())
+        channelPayloadElements.forEach { element ->
+            ProviderManager.addExtensionProvider(element, CHANNEL_NAMESPACE, StandardExtensionElementProvider.INSTANCE)
+        }
         container = AppContainer(this)
     }
 }
@@ -91,6 +99,8 @@ class AppContainer internal constructor(
         attachmentStore.pruneQueuedAttachments(messageRepository.queuedAttachmentFiles())
     }
     val xmppClient = SmackXmppClient(omemoTrustStore, omemoDirectory)
+    internal val channelStore = ChannelStore(application)
+    internal val channelPubSub = ChannelPubSub(xmppClient)
     private val notifier = JarboaNotifier(application, settingsStore)
 
     init {
@@ -374,6 +384,7 @@ class AppContainer internal constructor(
             attachmentUploadMutex.withLock {
                 account?.let { OmemoBootstrap.purgeLocalDevices(JidCreate.entityBareFrom(it.jid)) }
                 accountStore.clear()
+                channelStore.clear()
                 database.clearAllTables()
                 attachmentStore.clear()
             }
