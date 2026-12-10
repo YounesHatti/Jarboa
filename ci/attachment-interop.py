@@ -63,33 +63,28 @@ def back():
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
 
 
-def open_jarboa():
-    result = adb("shell", "am", "start", "-W", "-n", f"{JARBOA}/com.youneshatti.jarboa.MainActivity")
-    if "Error:" in result:
-        raise AssertionError(result)
-
-
 def open_conversations_chat():
     adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", "xmpp:alice@jarboa.test", "-p", CONVERSATIONS)
     find("text_input")
 
 
-def pick_file(filename, destination):
-    try:
-        tap(filename, seconds=10)
-    except AssertionError:
-        tap("Show roots", "Open navigation drawer")
-        tap("Downloads")
-        tap(filename)
+def share_conversations_fixture():
+    downloads = "content://media/external/downloads"
 
-    def returned_to_chat():
-        return any(node.get("package") == destination for node in nodes())
+    def fixture_id():
+        listing = adb("shell", "content", "query", "--uri", downloads, "--projection", "_id:_display_name")
+        return re.search(r"_id=(\d+), _display_name=from-conversations\.txt", listing)
 
-    try:
-        wait_for(returned_to_chat, f"{destination} resuming after the document picker", seconds=5)
-    except AssertionError:
-        tap(filename, "Open", "Select", seconds=8)
-        wait_for(returned_to_chat, f"{destination} resuming after the document picker", seconds=15)
+    file_id = wait_for(fixture_id, "the Conversations fixture in Android Downloads", seconds=30).group(1)
+    uri = f"{downloads}/{file_id}"
+    result = adb(
+        "shell", "am", "start", "-W", "-a", "android.intent.action.SEND",
+        "-t", "text/plain", "-d", uri, "--eu", "android.intent.extra.STREAM", uri,
+        "--grant-read-uri-permission", "-n", f"{CONVERSATIONS}/.ui.ShareWithActivity",
+    )
+    if "Error:" in result:
+        raise AssertionError(result)
+    tap("alice", "alice@jarboa.test")
 
 
 def wait_for_download(filename, folders):
@@ -113,44 +108,34 @@ signed_in = find("Publish avatar", "Online", "Conversations", "Start conversatio
 if signed_in.get("text") == "Publish avatar":
     tap("Skip")
 
-print("Signing in to Jarboa", flush=True)
-open_jarboa()
-enter("alice@jarboa.test", "XMPP address")
-enter("ci-alice-password", "Password")
-back()
-tap("Custom server settings")
-enter("10.0.2.2", "Host override (optional)")
-back()
-tap("Connect securely")
-tap("New chat", seconds=60)
-enter("bob@jarboa.test", "XMPP address")
-tap("Add & open")
-find("OMEMO · ENCRYPTED", contains=True, seconds=60)
-
 print("Sending the captioned file from Jarboa", flush=True)
-tap("Attach photo or file")
-tap("File")
-pick_file("from-jarboa.txt", JARBOA)
-enter(CAPTION, "Caption (optional)")
-tap("Send")
-find("SENT", "DELIVERED", seconds=75)
-open_conversations_chat()
-find(CAPTION, contains=True, seconds=60)
-try:
-    tap("Download", contains=True, seconds=8)
-except AssertionError:
-    pass  # Conversations may have already downloaded this small file.
-wait_for_download(
-    "from-jarboa.txt",
-    f"/sdcard/Download /sdcard/Android/media/{CONVERSATIONS} /sdcard/Android/data/{CONVERSATIONS}/files /sdcard/Conversations /data/user/0/{CONVERSATIONS}/files",
-)
-print("Conversations received the caption and decrypted the file byte for byte", flush=True)
-
-print("Sending a file from Conversations", flush=True)
-tap("attach_button")
-tap("Attach file", "Choose file", "File")
-pick_file("from-conversations.txt", CONVERSATIONS)
-open_jarboa()
-tap("Download", seconds=75)
-wait_for_download("from-conversations.txt", f"/data/user/0/{JARBOA}/no_backup/attachments/downloaded")
-print("Jarboa decrypted the Conversations file byte for byte", flush=True)
+instrumentation_log = Path("ci/interop-instrumentation.txt")
+with instrumentation_log.open("w") as output:
+    result = subprocess.Popen([
+        "adb", "shell", "am", "instrument", "-w", "-e", "class",
+        "com.youneshatti.jarboa.ConversationsMediaExchangeTest",
+        f"{JARBOA}.test/androidx.test.runner.AndroidJUnitRunner",
+    ], stdout=output, stderr=subprocess.STDOUT)
+    try:
+        wait_for(lambda: "Captioned file sent" in adb("logcat", "-d", "-s", "JarboaInterop:I"), "Jarboa to send the caption and file", seconds=100)
+        open_conversations_chat()
+        find(CAPTION, contains=True, seconds=55)
+        try:
+            tap("Download", contains=True, seconds=8)
+        except AssertionError:
+            pass  # Conversations may have already downloaded this small file.
+        wait_for_download(
+            "from-jarboa.txt",
+            f"/sdcard/Download /sdcard/Android/media/{CONVERSATIONS} /sdcard/Android/data/{CONVERSATIONS}/files /sdcard/Conversations /data/user/0/{CONVERSATIONS}/files",
+        )
+        print("Conversations received the caption and decrypted the file byte for byte", flush=True)
+        print("Sending a file from Conversations", flush=True)
+        share_conversations_fixture()
+        result.wait(timeout=100)
+        instrumentation = instrumentation_log.read_text()
+        if result.returncode or "OK (1 test)" not in instrumentation:
+            raise AssertionError(instrumentation)
+        print("Jarboa decrypted the Conversations file byte for byte", flush=True)
+    finally:
+        if result.poll() is None:
+            result.terminate()

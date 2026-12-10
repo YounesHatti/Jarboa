@@ -31,7 +31,8 @@ iptables -w 5 -t nat -A OUTPUT -d 192.0.2.25/32 -p tcp --dport 5281 \
     -j DNAT --to-destination 10.0.2.2:5281
 ANDROID
 curl --fail --silent --show-error --cacert "$ca" --resolve upload.jarboa.test:5281:127.0.0.1 https://upload.jarboa.test:5281/ -o /dev/null || test "$?" -eq 22
-adb install -g "$(find "$RUNNER_TEMP/jarboa" -name app-debug.apk -print -quit)"
+adb install -g app/build/outputs/apk/debug/app-debug.apk
+adb install -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb install -g "$RUNNER_TEMP/conversations.apk"
 adb shell cmd deviceidle whitelist +eu.siacs.conversations
 printf '%s\n' '<map><boolean name="show_connection_options" value="true"/></map>' > "$RUNNER_TEMP/conversations-prefs.xml"
@@ -39,6 +40,5 @@ adb push "$RUNNER_TEMP/conversations-prefs.xml" /data/local/tmp/conversations-pr
 adb shell 'app=/data/data/eu.siacs.conversations; uid=$(stat -c %u "$app"); mkdir -p "$app/shared_prefs"; cp /data/local/tmp/conversations-prefs.xml "$app/shared_prefs/eu.siacs.conversations_preferences.xml"; chown -R "$uid:$uid" "$app/shared_prefs"; chmod 600 "$app/shared_prefs/eu.siacs.conversations_preferences.xml"; restorecon -R "$app/shared_prefs"'
 printf '%s\n' 'Encrypted smoke test file from Jarboa' > "$RUNNER_TEMP/from-jarboa.txt"
 printf '%s\n' 'Encrypted smoke test file from Conversations' > "$RUNNER_TEMP/from-conversations.txt"
-adb push "$RUNNER_TEMP/from-jarboa.txt" /sdcard/Download/from-jarboa.txt
 adb push "$RUNNER_TEMP/from-conversations.txt" /sdcard/Download/from-conversations.txt
 python3 ci/attachment-interop.py
