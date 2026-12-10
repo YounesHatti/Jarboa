@@ -74,7 +74,7 @@ def open_conversations_chat():
     find("text_input")
 
 
-def pick_file(filename):
+def pick_file(filename, destination):
     try:
         tap(filename, seconds=10)
     except AssertionError:
@@ -82,10 +82,23 @@ def pick_file(filename):
         tap("Downloads")
         tap(filename)
 
+    def returned_to_chat():
+        return any(node.get("package") == destination for node in nodes())
+
+    try:
+        wait_for(returned_to_chat, f"{destination} resuming after the document picker", seconds=5)
+    except AssertionError:
+        tap(filename, "Open", "Select", seconds=8)
+        wait_for(returned_to_chat, f"{destination} resuming after the document picker", seconds=15)
+
 
 def wait_for_download(filename, folders):
     expected = hashlib.sha256((Path(os.environ["RUNNER_TEMP"]) / filename).read_bytes()).hexdigest()
-    wait_for(lambda: expected in adb("shell", f"find {folders} -type f -name '*.txt' -exec sha256sum {{}} + 2>/dev/null || true"), filename)
+    command = (
+        f"find {folders} -type f -name '*.txt' ! -name 'from-jarboa.txt' "
+        "! -name 'from-conversations.txt' -exec sha256sum {} + 2>/dev/null || true"
+    )
+    wait_for(lambda: expected in adb("shell", command), filename)
 
 
 print("Signing in to Conversations", flush=True)
@@ -117,7 +130,7 @@ find("OMEMO · ENCRYPTED", contains=True, seconds=60)
 print("Sending the captioned file from Jarboa", flush=True)
 tap("Attach photo or file")
 tap("File")
-pick_file("from-jarboa.txt")
+pick_file("from-jarboa.txt", JARBOA)
 enter(CAPTION, "Caption (optional)")
 tap("Send")
 find("SENT", "DELIVERED", seconds=75)
@@ -129,14 +142,14 @@ except AssertionError:
     pass  # Conversations may have already downloaded this small file.
 wait_for_download(
     "from-jarboa.txt",
-    f"/sdcard/Android/media/{CONVERSATIONS} /sdcard/Android/data/{CONVERSATIONS}/files /sdcard/Conversations /data/user/0/{CONVERSATIONS}/files",
+    f"/sdcard/Download /sdcard/Android/media/{CONVERSATIONS} /sdcard/Android/data/{CONVERSATIONS}/files /sdcard/Conversations /data/user/0/{CONVERSATIONS}/files",
 )
 print("Conversations received the caption and decrypted the file byte for byte", flush=True)
 
 print("Sending a file from Conversations", flush=True)
 tap("attach_button")
 tap("Attach file", "Choose file", "File")
-pick_file("from-conversations.txt")
+pick_file("from-conversations.txt", CONVERSATIONS)
 open_jarboa()
 tap("Download", seconds=75)
 wait_for_download("from-conversations.txt", f"/data/user/0/{JARBOA}/no_backup/attachments/downloaded")

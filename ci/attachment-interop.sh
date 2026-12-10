@@ -17,7 +17,7 @@ mkdir -p "$certs"
 cp /system/etc/security/cacerts/* "$certs/"
 cp "$temp/jarboa-interop-ca.pem" "$certs/$1.0"
 cat /system/etc/hosts > "$hosts"
-printf '%s\n' '10.0.2.2 jarboa.test upload.jarboa.test' >> "$hosts"
+printf '%s\n' '10.0.2.2 jarboa.test' '192.0.2.25 upload.jarboa.test' >> "$hosts"
 chmod 755 "$certs"
 chmod 644 "$certs"/* "$hosts"
 chcon -R u:object_r:system_file:s0 "$certs" "$hosts"
@@ -26,6 +26,9 @@ for process in 1 $(pidof zygote64 zygote); do
     nsenter -t "$process" -m -- mount -o bind "$hosts" /system/etc/hosts
     nsenter -t "$process" -m -- ls "/system/etc/security/cacerts/$1.0"
 done
+# Route the documentation-only HTTPS address to the fixture on the same runner.
+iptables -w 5 -t nat -A OUTPUT -d 192.0.2.25/32 -p tcp --dport 5281 \
+    -j DNAT --to-destination 10.0.2.2:5281
 ANDROID
 curl --fail --silent --show-error --cacert "$ca" --resolve upload.jarboa.test:5281:127.0.0.1 https://upload.jarboa.test:5281/ -o /dev/null || test "$?" -eq 22
 adb install -g "$(find "$RUNNER_TEMP/jarboa" -name app-debug.apk -print -quit)"
