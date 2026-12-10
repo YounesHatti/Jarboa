@@ -22,9 +22,9 @@ chmod 755 "$certs"
 chmod 644 "$certs"/* "$hosts"
 chcon -R u:object_r:system_file:s0 "$certs" "$hosts"
 for process in 1 $(pidof zygote64 zygote); do
-    nsenter -t "$process" -m mount -o bind "$certs" /system/etc/security/cacerts
-    nsenter -t "$process" -m mount -o bind "$hosts" /system/etc/hosts
-    nsenter -t "$process" -m ls "/system/etc/security/cacerts/$1.0"
+    nsenter -t "$process" -m -- mount -o bind "$certs" /system/etc/security/cacerts
+    nsenter -t "$process" -m -- mount -o bind "$hosts" /system/etc/hosts
+    nsenter -t "$process" -m -- ls "/system/etc/security/cacerts/$1.0"
 done
 ANDROID
 curl --fail --silent --show-error --cacert "$ca" --resolve upload.jarboa.test:5281:127.0.0.1 https://upload.jarboa.test:5281/ -o /dev/null || test "$?" -eq 22
