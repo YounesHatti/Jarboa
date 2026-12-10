@@ -49,11 +49,13 @@ class ChannelRuntimeTest {
             assertEquals(Condition.forbidden, (writeFailure as? XMPPErrorException)?.stanzaError?.condition)
 
             channels.open(channel.address.link)
-            withTimeout(35_000) { channels.state.first { !it.working && it.feed?.address == channel.address } }
+            val opened = withTimeout(35_000) { channels.state.first { !it.working } }
+            assertNull(opened.error)
+            assertEquals(channel.address, opened.feed?.address)
             channels.followPrivately()
-            val privateFollow = withTimeout(15_000) {
-                channels.state.first { !it.working && it.currentFollow != null }.currentFollow!!
-            }
+            val privateState = withTimeout(15_000) { channels.state.first { !it.working } }
+            assertNull(privateState.error)
+            val privateFollow = checkNotNull(privateState.currentFollow)
             assertNull(privateFollow.profileNode)
             assertEquals(listOf(privateFollow), ChannelStore(context).load())
             assertTrue(observer.visibleFollowers(channel.address).isEmpty())
@@ -63,17 +65,18 @@ class ChannelRuntimeTest {
             }
 
             channels.followVisibly("Visible fixture name")
-            val visible = withTimeout(35_000) {
-                channels.state.first { !it.working && it.currentFollow?.displayName == "Visible fixture name" }.currentFollow!!
-            }
+            val visibleState = withTimeout(35_000) { channels.state.first { !it.working } }
+            assertNull(visibleState.error)
+            val visible = checkNotNull(visibleState.currentFollow)
+            assertEquals("Visible fixture name", visible.displayName)
             assertEquals(listOf("Visible fixture name"), observer.visibleFollowers(channel.address))
             val hideFailure = runCatching { observer.hideProfile(channel.address, checkNotNull(visible.profileNode)) }.exceptionOrNull()
             assertEquals(Condition.forbidden, (hideFailure as? XMPPErrorException)?.stanzaError?.condition)
 
             channels.followPrivately()
-            withTimeout(35_000) {
-                channels.state.first { !it.working && it.currentFollow?.let { follow -> follow.displayName == null && !follow.visibilityPending } == true }
-            }
+            val hiddenState = withTimeout(35_000) { channels.state.first { !it.working } }
+            assertNull(hiddenState.error)
+            assertEquals(false, hiddenState.currentFollow?.visibilityPending)
             assertTrue(observer.visibleFollowers(channel.address).isEmpty())
             assertNull(ChannelStore(context).load().single().displayName)
             assertEquals(listOf(post), observer.load(channel.address).posts)

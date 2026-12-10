@@ -58,3 +58,12 @@
 -keep class com.youneshatti.jarboa.data.xmpp.ValidatingDiscoverInfoProvider$* { public *; }
 -keep class org.jivesoftware.smackx.disco.packet.DiscoverInfo { public *; }
 -keep class org.jivesoftware.smackx.disco.packet.DiscoverInfo$Identity { public *; }
+
+# Channel runtime instrumentation exercises these APIs across the two APKs.
+-keep class com.youneshatti.jarboa.data.channel.ChannelStore { public *; }
+-keep class com.youneshatti.jarboa.data.xmpp.ChannelPubSub { public *; }
+-keep class com.youneshatti.jarboa.ui.ChannelsController { public *; }
+-keep class com.youneshatti.jarboa.ui.ChannelsState { public *; }
+-keep class org.jivesoftware.smackx.pubsub.PubSubManager { public *; }
+-keep class org.jivesoftware.smackx.pubsub.Node { public java.util.List getSubscriptionsAsOwner(); }
+-keep class org.jivesoftware.smackx.pubsub.LeafNode

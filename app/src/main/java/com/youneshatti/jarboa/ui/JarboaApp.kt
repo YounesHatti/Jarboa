@@ -228,7 +228,7 @@ private fun SignInScreen(
             }
             Spacer(Modifier.height(16.dp))
             Text(
-                "TLS certificate validation is required. Sending stays blocked until OMEMO is ready.",
+                "TLS certificate validation is required. Direct chats require OMEMO for sending.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -989,7 +989,7 @@ private fun SettingsScreen(
                     Text(fingerprint.blocksOfEight(), style = MaterialTheme.typography.bodySmall)
                 }
                 Text(
-                    "Jarboa never falls back to plaintext for outgoing messages.",
+                    "Direct chats require OMEMO for outgoing messages.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (omemoState.status == OmemoSessionStatus.FAILED) {

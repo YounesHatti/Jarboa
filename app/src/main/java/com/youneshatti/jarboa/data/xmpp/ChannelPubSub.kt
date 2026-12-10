@@ -101,13 +101,16 @@ internal class ChannelPubSub(private val xmpp: SmackXmppClient) {
     suspend fun visibleFollowers(address: ChannelAddress): List<String> = xmpp.withChannelConnection(60_000) { connection ->
         val manager = PubSubManager.getInstanceFor(connection, JidCreate.domainBareFrom(address.service))
         val pointers = manager.getLeafNode(address.followersNode).getItems<Item>(FOLLOWER_LIMIT)
-        pointers.mapNotNull { item ->
+        pointers.distinctBy(Item::getId).mapNotNull { item ->
             val id = item.id?.takeIf(channelProfilePattern::matches) ?: return@mapNotNull null
             if (item.channelPayload("follower") == null) return@mapNotNull null
             val profile = try {
                 manager.getLeafNode(id).getItems<Item>(listOf("profile")).singleOrNull()?.channelPayload("profile")
             } catch (error: XMPPErrorException) {
-                if (error.stanzaError.condition == Condition.item_not_found) null else throw error
+                when (error.stanzaError.condition) {
+                    Condition.item_not_found, Condition.forbidden, Condition.not_authorized -> null
+                    else -> throw error
+                }
             }
             profile?.takeIf { it.getAttributeValue("channel") == address.node }
                 ?.text?.takeIf { it.isNotBlank() && it.length <= CHANNEL_NAME_LIMIT }
