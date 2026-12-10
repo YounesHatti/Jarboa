@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.youneshatti.jarboa.AttachmentDraft
 import com.youneshatti.jarboa.MainViewModel
 import com.youneshatti.jarboa.data.attachment.EncryptedAttachment
 import com.youneshatti.jarboa.data.attachment.isAudioAttachmentExtension
@@ -74,9 +75,7 @@ internal fun AttachButton(jid: String, viewModel: MainViewModel, enabled: Boolea
 }
 
 @Composable
-internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canQueue: Boolean) {
-    val current by viewModel.attachmentDraft.collectAsStateWithLifecycle()
-    val draft = current ?: return
+internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, draft: AttachmentDraft) {
     val isAudio = draft.selected?.let { isAudioAttachmentExtension(it.extension) } == true
     Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -100,27 +99,15 @@ internal fun AttachmentDraftCard(jid: String, viewModel: MainViewModel, canQueue
             }
             draft.status?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
             if (draft.working) TransferProgress(null)
-            Row {
-                TextButton(
-                    onClick = viewModel::discardAttachment,
-                    enabled = !draft.working || draft.selected == null,
-                ) {
-                    Text(when {
-                        draft.working && draft.selected == null -> "Cancel preparation"
-                        isAudio -> "Discard"
-                        else -> "Remove"
-                    })
-                }
-                if (!draft.working && draft.selected != null) TextButton(
-                    onClick = viewModel::sendAttachment,
-                    enabled = canQueue && draft.jid == jid,
-                ) {
-                    Text(when {
-                        draft.needsRetry -> "Retry"
-                        isAudio -> "Send voice note"
-                        else -> "Send attachment"
-                    })
-                }
+            TextButton(
+                onClick = viewModel::discardAttachment,
+                enabled = !draft.working || draft.selected == null,
+            ) {
+                Text(when {
+                    draft.working && draft.selected == null -> "Cancel preparation"
+                    isAudio -> "Discard"
+                    else -> "Remove"
+                })
             }
         }
     }

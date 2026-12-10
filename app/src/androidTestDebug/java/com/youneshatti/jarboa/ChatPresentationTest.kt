@@ -1,7 +1,9 @@
 package com.youneshatti.jarboa
 
+import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
+import android.provider.MediaStore
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -93,6 +95,55 @@ class ChatPresentationTest {
         } finally {
             viewModel.viewModelScope.cancel()
             container.signOut()
+        }
+    }
+
+    @Test
+    fun composerSendsOnePhotoAndCaptionWhileOffline() = runBlocking {
+        val application = context.applicationContext as JarboaApplication
+        val container = application.container
+        val recipient = "photo-caption@jarboa.test"
+        assertFalse(container.accountStore.hasAccount())
+        val photo = checkNotNull(context.contentResolver.insert(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "jarboa-caption-fixture.jpg")
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            },
+        ))
+        container.accountStore.save(AccountConfig("alice@jarboa.test"), "test-only".toCharArray())
+        val viewModel = MainViewModel(application, container)
+        try {
+            val fixture = Bitmap.createBitmap(96, 64, Bitmap.Config.ARGB_8888)
+            try {
+                checkNotNull(context.contentResolver.openOutputStream(photo)).use {
+                    check(fixture.compress(Bitmap.CompressFormat.JPEG, 90, it))
+                }
+            } finally { fixture.recycle() }
+            compose.setContent { JarboaTheme { JarboaApp(viewModel) } }
+            compose.runOnIdle {
+                viewModel.openConversation(recipient)
+                viewModel.selectAttachment(recipient, photo, photo = true)
+            }
+            compose.waitUntil(5_000) { viewModel.attachmentDraft.value?.selected != null }
+            compose.onNodeWithText("Caption (optional)").assertIsDisplayed()
+            compose.onNodeWithText("Send attachment").assertDoesNotExist()
+            compose.onNodeWithText("Send").assertIsEnabled()
+            compose.onNode(hasSetTextAction()).performTextInput("Photo caption queued offline")
+            compose.onNodeWithText("Send").performClick()
+            compose.waitUntil(5_000) { viewModel.attachmentDraft.value == null }
+            val (attachment, caption) = container.messageRepository.messages(recipient).first().also { rows ->
+                assertEquals(2, rows.size)
+                assertTrue(rows.all { it.status == MessageStatus.QUEUED })
+            }
+            assertNotNull(attachment.queuedAttachmentFileName)
+            assertEquals(attachment.id, caption.reply?.targetId)
+            assertEquals("Photo caption queued offline", caption.body)
+            compose.onNodeWithText("Caption (optional)").assertDoesNotExist()
+        } finally {
+            viewModel.viewModelScope.cancel()
+            container.signOut()
+            context.contentResolver.delete(photo, null, null)
         }
     }
 

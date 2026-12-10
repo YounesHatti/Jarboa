@@ -108,7 +108,9 @@ class OmemoRuntimeTest {
             val last = container.queueTextMessage(recipient.jid, "Queue fixture last")
             container.messageRepository.cancelQueuedMessage(cancelled)
             val discarded = store.createVoiceNoteFile().also { it.writeTestAudio() }
-            val cancelledVoice = container.queueAttachment(recipient.jid, SelectedAttachment(discarded, "Voice note", "m4a"))
+            val cancelledVoice = container.queueAttachment(
+                recipient.jid, SelectedAttachment(discarded, "Voice note", "m4a"), caption = "Queue fixture discarded caption",
+            )
             val discardedName = requireNotNull(cancelledVoice.queuedAttachmentFileName)
             assertNotNull(store.queuedAttachment(discardedName))
             container.cancelQueuedMessage(cancelledVoice)
@@ -149,7 +151,13 @@ class OmemoRuntimeTest {
                 photoFile.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
             } finally { bitmap.recycle() }
             val expectedPhoto = photoFile.readBytes()
-            val photo = container.queueAttachment(recipient.jid, SelectedAttachment(photoFile, "Photo.jpg", "jpg"))
+            val photoCaption = "Queue fixture photo caption\nصباح الخير"
+            val photo = container.queueAttachment(
+                recipient.jid, SelectedAttachment(photoFile, "Photo.jpg", "jpg"), caption = photoCaption,
+            )
+            val caption = chat.first().single { it.reply?.targetId == photo.id }
+            assertEquals(photoCaption, caption.body)
+            assertEquals(MessageStatus.QUEUED, caption.status)
             val localPhoto = requireNotNull(store.queuedAttachment(requireNotNull(photo.queuedAttachmentFileName)))
             assertArrayEquals(expectedPhoto, localPhoto.readBytes())
             assertEquals(0, fileServer.requestCount)
@@ -186,18 +194,27 @@ class OmemoRuntimeTest {
             val decrypted = ByteArrayOutputStream()
             cryptAttachment(ciphertext.inputStream(), decrypted, attachment, encrypt = false)
             assertArrayEquals(expectedPhoto, decrypted.toByteArray())
+            val deliveredCaption = withTimeout(30_000) { received.receive() }
+            assertEquals(caption.id, deliveredCaption.originId)
+            assertEquals(photoCaption, deliveredCaption.body)
+            assertEquals(MessageReply(photo.id, sender.jid, "Photo"), deliveredCaption.reply)
+            assertEquals(MessageEncryption.OMEMO_UNVERIFIED, deliveredCaption.encryption)
 
             container.xmppClient.disconnect()
             val emptyFile = File(storage.noBackupFilesDir, "attachments/staged/empty.txt")
             emptyFile.writeBytes(ByteArray(0))
-            val empty = container.queueAttachment(recipient.jid, SelectedAttachment(emptyFile, "empty.txt", "txt"))
+            val empty = container.queueAttachment(
+                recipient.jid, SelectedAttachment(emptyFile, "empty.txt", "txt"), caption = "Queue fixture upload failed caption",
+            )
             val emptyQueuedFile = requireNotNull(store.queuedAttachment(requireNotNull(empty.queuedAttachmentFileName)))
             assertEquals(0L, emptyQueuedFile.length())
             container.messageRepository.markAttachmentUploadFailed(empty.id)
             val failed = chat.first().single { it.id == empty.id }
             assertTrue(failed.canCancelSend)
+            assertEquals(MessageStatus.QUEUED, chat.first().single { it.reply?.targetId == empty.id }.status)
             container.cancelQueuedMessage(failed)
             assertFalse(emptyQueuedFile.exists())
+            assertTrue(chat.first().none { it.id == empty.id || it.reply?.targetId == empty.id })
 
             val pdfFile = File(storage.noBackupFilesDir, "attachments/staged/private-fixture.pdf")
             val document = PdfDocument()

@@ -232,22 +232,39 @@ class MainViewModel(
         }
     }
 
-    internal fun sendMessage(jid: String, replyTo: DirectMessage?) {
-        val draft = mutableComposerDrafts.value[jid] ?: return
+    internal fun sendDraft(jid: String, replyTo: DirectMessage?) {
+        val draft = mutableComposerDrafts.value[jid] ?: ComposerDraft()
+        val attachment = mutableAttachmentDraft.value?.takeIf { it.jid == jid }
         val message = draft.text.trim()
-        if (draft.saving || message.isEmpty() || draft.replyToId != replyTo?.id ||
-            !signedIn.value || mutableBusy.value || mutableSelectedConversation.value != jid
+        if (!draft.canSubmit(attachment, replyTo?.id) || !signedIn.value || mutableBusy.value ||
+            mutableSelectedConversation.value != jid || mutableVoiceRecording.value?.jid == jid
         ) return
 
+        val selected = attachment?.selected
         setComposerDraft(jid, draft.copy(saving = true, needsRetry = false))
+        if (attachment != null) {
+            if (voicePlayback.value?.file == selected?.file) voicePlayer.stop()
+            mutableAttachmentDraft.value = attachment.copy(working = true, status = "Saving attachment")
+        }
         launchMessageSend {
+            val onStored: () -> Unit = {
+                setComposerDraft(jid, ComposerDraft())
+                if (attachment != null) mutableAttachmentDraft.value = null
+            }
             try {
-                container.queueTextMessage(jid, message, replyTo) {
-                    setComposerDraft(jid, ComposerDraft())
+                if (selected != null) {
+                    container.queueAttachment(jid, selected, caption = message, onStored = onStored)
+                } else {
+                    container.queueTextMessage(jid, message, replyTo, onStored = onStored)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
+                if (attachment != null) {
+                    mutableAttachmentDraft.value = attachment.copy(
+                        status = "Couldn’t save the attachment. Your draft is still here.",
+                    )
+                }
                 setComposerDraft(jid, draft.copy(needsRetry = true))
             }
         }
@@ -366,8 +383,10 @@ class MainViewModel(
     }
 
     fun selectAttachment(jid: String, uri: Uri, photo: Boolean) {
+        val composer = mutableComposerDrafts.value[jid]
         if (attachmentJob?.isActive == true || mutableVoiceRecording.value != null ||
-            mutableAttachmentDraft.value != null || mutableBusy.value || !signedIn.value
+            mutableAttachmentDraft.value != null || mutableBusy.value || !signedIn.value ||
+            composer?.saving == true || composer?.replyToId != null
         ) return
         attachmentJob = viewModelScope.launch {
             mutableAttachmentDraft.value = AttachmentDraft(jid, status = "Preparing attachment", working = true)
@@ -382,36 +401,18 @@ class MainViewModel(
         }
     }
 
-    fun sendAttachment() {
-        val draft = mutableAttachmentDraft.value ?: return
-        val selected = draft.selected ?: return
-        if (attachmentJob?.isActive == true || mutableBusy.value || !signedIn.value ||
-            mutableSelectedConversation.value != draft.jid
-        ) return
-        if (voicePlayback.value?.file == selected.file) voicePlayer.stop()
-        attachmentJob = viewModelScope.launch {
-            mutableAttachmentDraft.value = draft.copy(working = true, status = "Saving attachment")
-            try {
-                container.queueAttachment(draft.jid, selected) { mutableAttachmentDraft.value = null }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                mutableAttachmentDraft.value = draft.copy(
-                    status = "Couldn’t save the attachment. Your file is still here.",
-                    needsRetry = true,
-                )
-            }
-        }
-    }
-
     fun discardAttachment() {
-        if (mutableBusy.value || mutableAttachmentDraft.value == null) return
+        val draft = mutableAttachmentDraft.value ?: return
+        if (mutableBusy.value || (draft.working && draft.selected != null)) return
         val transfer = attachmentJob
         viewModelScope.launch {
             transfer?.cancelAndJoin()
             if (attachmentJob !== transfer) return@launch
             val discarded = mutableAttachmentDraft.value ?: return@launch
             mutableAttachmentDraft.value = null
+            mutableComposerDrafts.value[discarded.jid]?.let { composer ->
+                setComposerDraft(discarded.jid, composer.copy(needsRetry = false))
+            }
             if (voicePlayback.value?.file == discarded.selected?.file) voicePlayer.stop()
             withContext(Dispatchers.IO) { discarded.selected?.file?.delete() }
         }
@@ -532,14 +533,19 @@ internal data class ComposerDraft(
     val replyToId: String? = null,
     val saving: Boolean = false,
     val needsRetry: Boolean = false,
-)
+) {
+    fun canSubmit(attachment: AttachmentDraft?, replyingToId: String?): Boolean {
+        if (saving || replyToId != replyingToId) return false
+        return if (attachment == null) text.isNotBlank()
+        else attachment.selected != null && !attachment.working && replyToId == null
+    }
+}
 
 data class AttachmentDraft(
     val jid: String,
     val selected: SelectedAttachment? = null,
     val status: String? = null,
     val working: Boolean = false,
-    val needsRetry: Boolean = false,
 )
 
 data class AttachmentTransfer(val status: String, val percent: Int? = null, val working: Boolean = false)

@@ -29,6 +29,7 @@ local function audit_message(event)
         body:find("After reconnect", 1, true) or body:find("While Alice", 1, true) or
         body:find("Text during upload", 1, true) or
         body:find("Queue fixture", 1, true) or
+        tostring(stanza):find("Queue fixture photo caption", 1, true) or
         body:find("aesgcm:", 1, true) then
         module:log("error", "JARBOA_TEST_LEAK malformed encrypted message: %s", id)
     elseif queued then
