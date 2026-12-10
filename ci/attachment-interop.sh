@@ -5,22 +5,20 @@ test "${GITHUB_ACTIONS:-}" = true
 trap 'adb logcat -d -t 1800 > ci/interop-logcat.txt || true' EXIT
 adb root
 adb wait-for-device
-if ! adb remount; then
-  adb disable-verity
-  adb reboot
-  adb wait-for-device
-  timeout 90 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
-  adb root
-  adb wait-for-device
-  adb remount
-fi
+adb remount -R
+sleep 3
+adb wait-for-device
+timeout 90 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
+adb root
+adb wait-for-device
+adb remount
 ca=app/src/runtimeCheck/res/raw/ci_ca.pem
 hash=$(openssl x509 -subject_hash_old -noout -in "$ca")
 adb push "$ca" "/system/etc/security/cacerts/$hash.0"
 adb shell chmod 644 "/system/etc/security/cacerts/$hash.0"
 adb shell "printf '%s\n' '10.0.2.2 jarboa.test upload.jarboa.test' >> /system/etc/hosts"
 curl --fail --silent --show-error --cacert "$ca" --resolve upload.jarboa.test:5281:127.0.0.1 https://upload.jarboa.test:5281/ -o /dev/null || test "$?" -eq 22
-adb install -g app/build/outputs/apk/debug/app-debug.apk
+adb install -g "$(find "$RUNNER_TEMP/jarboa" -name app-debug.apk -print -quit)"
 adb install -g "$RUNNER_TEMP/conversations.apk"
 printf '%s\n' '<map><boolean name="show_connection_options" value="true"/></map>' > "$RUNNER_TEMP/conversations-prefs.xml"
 adb push "$RUNNER_TEMP/conversations-prefs.xml" /data/local/tmp/conversations-prefs.xml
